@@ -1,0 +1,167 @@
+name: Sync Upstream & Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild_launcher:
+        description: "Rebuild & bundle newest CleanYourTV Launcher APK from upstream"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout my-v1 with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: my-v1
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Pull latest Gathin23/cleanyourtv
+        id: upstream
+        run: |
+          git -C third_party/cleanyourtv fetch origin main
+          git -C third_party/cleanyourtv checkout origin/main
+          FULL_SHA=$(git -C third_party/cleanyourtv rev-parse HEAD)
+          SHORT_SHA=$(git -C third_party/cleanyourtv rev-parse --short=7 HEAD)
+          echo "full_sha=$FULL_SHA" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "Synced third_party/cleanyourtv to $FULL_SHA ($SHORT_SHA)"
+
+      - name: Update upstreamCommit in core/spec/build.gradle.kts
+        env:
+          SHORT_SHA: ${{ steps.upstream.outputs.short_sha }}
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib, re
+          p = pathlib.Path("core/spec/build.gradle.kts")
+          short_sha = os.environ["SHORT_SHA"]
+          txt = p.read_text()
+          new_txt, n = re.subn(
+              r'val upstreamCommit = "[0-9a-f]+"',
+              f'val upstreamCommit = "{short_sha}"',
+              txt,
+              count=1,
+          )
+          assert n == 1, "Failed to locate upstreamCommit in core/spec/build.gradle.kts"
+          p.write_text(new_txt)
+          print(f"Updated core/spec/build.gradle.kts upstreamCommit -> {short_sha}")
+          EOF
+
+      - name: Rebuild, sign, and pin newest Launcher APK
+        if: ${{ inputs.rebuild_launcher }}
+        env:
+          UPSTREAM_FULL_SHA: ${{ steps.upstream.outputs.full_sha }}
+          LAUNCHER_KEYSTORE_B64: ${{ secrets.LAUNCHER_KEYSTORE_B64 }}
+          LAUNCHER_KEYSTORE_PASS: ${{ secrets.LAUNCHER_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          cp -R third_party/cleanyourtv/launcher "$WORK/launcher"
+          rm -rf "$WORK/launcher/.gradle" "$WORK/launcher/build" "$WORK/launcher/app/build" "$WORK/launcher/.git"
+          sed -i -e '/^[[:space:]]*signingConfig[[:space:]]\{1,\}signingConfigs\.debug[[:space:]]*$/d' "$WORK/launcher/app/build.gradle"
+          echo "sdk.dir=$ANDROID_HOME" > "$WORK/launcher/local.properties"
+          chmod +x "$WORK/launcher/gradlew"
+          (cd "$WORK/launcher" && ./gradlew assembleRelease --no-daemon --no-build-cache --console=plain -PlauncherApplicationId=com.gathin.tvhome)
+
+          UNSIGNED=$(ls "$WORK/launcher/app/build/outputs/apk/release/"*.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -1)
+
+          if [ -n "${LAUNCHER_KEYSTORE_B64:-}" ] && [ -n "${LAUNCHER_KEYSTORE_PASS:-}" ]; then
+            echo "$LAUNCHER_KEYSTORE_B64" | base64 -d > "$WORK/launcher.p12"
+            KS_PASS="$LAUNCHER_KEYSTORE_PASS"
+            echo "Using persistent LAUNCHER_KEYSTORE_B64 secret."
+          else
+            KS_PASS="my-tv-cleaner-temp-pass"
+            keytool -genkeypair -v -keystore "$WORK/launcher.p12" -storetype PKCS12 \
+              -storepass "$KS_PASS" -alias launcher -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=My TV Cleaner Launcher, O=my-tv-cleaner"
+            echo "NOTE: Signed launcher with temporary key. Add LAUNCHER_KEYSTORE_B64 + LAUNCHER_KEYSTORE_PASS secrets later for seamless in-place launcher updates."
+          fi
+
+          "$BT/zipalign" -f -p 4 "$UNSIGNED" "$WORK/aligned.apk"
+          "$BT/apksigner" sign --ks "$WORK/launcher.p12" --ks-type PKCS12 --ks-pass "pass:$KS_PASS" \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+            --out android/platform/src/main/assets/bundled/cleanyourtv-launcher.apk "$WORK/aligned.apk"
+
+          OUT_APK="android/platform/src/main/assets/bundled/cleanyourtv-launcher.apk"
+          export APK_SHA=$(sha256sum "$OUT_APK" | cut -d' ' -f1)
+          export APK_SIZE=$(wc -c < "$OUT_APK" | tr -d ' ')
+          BADGING=$("$BT/aapt2" dump badging "$OUT_APK" | head -1)
+          export VER_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          export VER_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          export SIGNER_SHA=$("$BT/apksigner" verify --print-certs "$OUT_APK" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '[:space:]')
+
+          echo "Launcher built: v$VER_NAME (code $VER_CODE), size=$APK_SIZE, sha256=$APK_SHA, signer=$SIGNER_SHA"
+
+          python3 - << 'EOF'
+          import os, pathlib, re
+          p = pathlib.Path("core/trust/src/main/kotlin/tv/cleanyour/core/trust/Pins.kt")
+          txt = p.read_text()
+
+          # QA Safety: decouple PinnedCurtain.SIGNER_SHA256 so curtain pin never breaks when launcher signer changes.
+          old_signer_m = re.search(r'object PinnedLauncher\s*\{[\s\S]*?const val SIGNER_SHA256 = "([0-9a-f]+)"', txt)
+          old_signer = old_signer_m.group(1) if old_signer_m else "576418154bec6505bfc709ccaa6ae85b6e09d98eb89f4a25147ca1b4b0505132"
+          txt = txt.replace(
+              'const val SIGNER_SHA256 = PinnedLauncher.SIGNER_SHA256',
+              f'const val SIGNER_SHA256 = "{old_signer}"',
+          )
+
+          full_sha = os.environ["UPSTREAM_FULL_SHA"]
+          ver_code = os.environ["VER_CODE"]
+          ver_name = os.environ["VER_NAME"]
+          apk_size = os.environ["APK_SIZE"]
+          apk_sha = os.environ["APK_SHA"]
+          signer_sha = os.environ["SIGNER_SHA"]
+
+          def patch_launcher_block(m):
+              blk = m.group(0)
+              blk = re.sub(r'const val UPSTREAM_COMMIT = "[^"]+"', f'const val UPSTREAM_COMMIT = "{full_sha}"', blk)
+              blk = re.sub(r'const val VERSION_CODE = [0-9_]+L', f'const val VERSION_CODE = {ver_code}L', blk)
+              blk = re.sub(r'const val VERSION_NAME = "[^"]+"', f'const val VERSION_NAME = "{ver_name}"', blk)
+              blk = re.sub(r'const val SIZE = [0-9_]+L', f'const val SIZE = {apk_size}L', blk)
+              blk = re.sub(r'const val SHA256 = "[^"]+"', f'const val SHA256 = "{apk_sha}"', blk)
+              blk = re.sub(r'const val SIGNER_SHA256 = "[^"]+"', f'const val SIGNER_SHA256 = "{signer_sha}"', blk)
+              return blk
+
+          txt, n = re.subn(r'object PinnedLauncher\s*\{[\s\S]*?\}', patch_launcher_block, txt, count=1)
+          assert n == 1, "Failed to locate PinnedLauncher block in Pins.kt"
+          p.write_text(txt)
+          print("Updated Pins.kt cleanly.")
+          EOF
+
+      - name: Verify profiles, trust pins, and build fullDebug APK
+        run: ./gradlew :core:spec:convertProfiles :core:trust:verifyLauncherPin :core:trust:verifyCurtainPin :app:assembleFullDebug
+
+      - name: Commit synced upstream updates to my-v1
+        run: |
+          git config user.name "my-tv-cleaner-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add third_party/cleanyourtv core/spec/build.gradle.kts core/trust/src/main/kotlin/tv/cleanyour/core/trust/Pins.kt android/platform/src/main/assets/bundled/cleanyourtv-launcher.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync upstream Gathin23/cleanyourtv @ ${{ steps.upstream.outputs.short_sha }} [skip ci]"
+            git push origin HEAD:my-v1
+          else
+            echo "Already up to date with upstream."
+          fi
+
+      - name: Upload synced installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: my-tv-cleaner-synced-apk
+          path: app/build/outputs/apk/full/debug/app-full-debug.apk
+          if-no-files-found: error
