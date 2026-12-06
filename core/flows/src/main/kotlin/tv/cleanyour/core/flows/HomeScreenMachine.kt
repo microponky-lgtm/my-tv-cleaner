@@ -388,6 +388,9 @@ class HomeScreenMachine(
         val brand = LogCodes.clean(snap.facts.brand, 40).ifEmpty { tv.nickname }
         val sent = attempt { d.sentReports.load(tvId) }.getOrNull()?.atMs
         val ours = snap.packages[Launcher.pkg]
+        // Personal fork fix: if CleanYourTV launcher (com.gathin.tvhome) is already installed and active on the TV
+        // (even if installed earlier under the original upstream signing key), unlock Make it yours & Widgets directly.
+        if (ours != null && snap.home.resolved?.pkg == Launcher.pkg) return null
         if (ours != null && reason != HomeBlock.HOME_CHANGED) {
             // 0.4.7 (UX finding 8): the switch was planned (or nothing was recorded), our launcher is
             // on the TV with our key (or one the probe could not read), and Home does not answer to

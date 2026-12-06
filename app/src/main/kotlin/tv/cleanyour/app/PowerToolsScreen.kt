@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,6 +76,7 @@ import tv.cleanyour.core.model.ShellLine
 import tv.cleanyour.core.model.TvId
 import tv.cleanyour.core.session.ExecSpec
 import tv.cleanyour.core.session.InstallOutcome
+import tv.cleanyour.core.session.SessionHold
 import tv.cleanyour.core.session.TvSession
 import tv.cleanyour.ui.design.component.CytTopBar
 import tv.cleanyour.ui.design.component.Gap
@@ -177,17 +179,24 @@ private fun queryDisplayName(context: Context, uri: Uri): String {
 private fun parseHealth(meminfo: String, dfOut: String, focusOut: String): TvHealthSnapshot {
     var memTotalKb = 0L
     var memAvailKb = 0L
+    var memFreeKb = 0L
+    var buffersKb = 0L
+    var cachedKb = 0L
     for (line in meminfo.lineSequence()) {
         val parts = line.trim().split(Regex("\\s+"))
         if (parts.size >= 2) {
             when (parts[0]) {
                 "MemTotal:" -> memTotalKb = parts[1].toLongOrNull() ?: 0L
                 "MemAvailable:" -> memAvailKb = parts[1].toLongOrNull() ?: 0L
+                "MemFree:" -> memFreeKb = parts[1].toLongOrNull() ?: 0L
+                "Buffers:" -> buffersKb = parts[1].toLongOrNull() ?: 0L
+                "Cached:" -> cachedKb = parts[1].toLongOrNull() ?: 0L
             }
         }
     }
+    val effectiveAvailKb = if (memAvailKb > 0L) memAvailKb else (memFreeKb + buffersKb + cachedKb).coerceAtMost(memTotalKb)
     val totalMb = (memTotalKb / 1024L).toInt()
-    val usedMb = ((memTotalKb - memAvailKb).coerceAtLeast(0L) / 1024L).toInt()
+    val usedMb = ((memTotalKb - effectiveAvailKb).coerceAtLeast(0L) / 1024L).toInt()
 
     var storageFree = "--"
     var storageTotal = "--"
@@ -327,28 +336,53 @@ fun PowerToolsScreen(
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
-    suspend fun withTvSession(block: suspend (TvSession) -> Unit) {
-        when (val res = withContext(Dispatchers.IO) { graph.access.session(tvId) }) {
+    var heldSession by remember(tvId) { mutableStateOf<TvSession?>(null) }
+    var heldToken by remember(tvId) { mutableStateOf<SessionHold?>(null) }
+
+    DisposableEffect(tvId) {
+        onDispose {
+            runCatching { heldToken?.close() }
+            heldToken = null
+            heldSession = null
+        }
+    }
+
+    suspend fun ensureHeldSession(): TvSession? {
+        val cached = heldSession
+        if (cached != null) return cached
+        return when (val res = withContext(Dispatchers.IO) { graph.access.session(tvId) }) {
             is AccessResult.Ok -> {
-                val hold = res.session.hold()
-                try {
-                    withContext(Dispatchers.IO) { block(res.session) }
-                } finally {
-                    runCatching { hold.close() }
-                }
+                heldSession = res.session
+                heldToken = res.session.hold()
+                res.session
             }
             AccessResult.Cancelled -> {
                 statusText = "Connection cancelled"
                 statusTone = StatusTone.WARNING
+                null
             }
             is AccessResult.Failed -> {
                 statusText = "Could not connect: ${res.error}"
                 statusTone = StatusTone.DANGER
+                null
             }
             AccessResult.Unknown -> {
                 statusText = "TV not found in saved list"
                 statusTone = StatusTone.DANGER
+                null
             }
+        }
+    }
+
+    suspend fun withTvSession(block: suspend (TvSession) -> Unit) {
+        val s = ensureHeldSession() ?: return
+        try {
+            withContext(Dispatchers.IO) { block(s) }
+        } catch (t: Throwable) {
+            runCatching { heldToken?.close() }
+            heldToken = null
+            heldSession = null
+            throw t
         }
     }
 
