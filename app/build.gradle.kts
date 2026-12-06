@@ -4,14 +4,12 @@ plugins {
 }
 
 android {
-    // The app's version, in one place for every store flavour and for F-Droid's checkupdates
-    // (STORES-PLAN 0 and 3): GitHub, F-Droid and Google Play ship the same versionCode and versionName.
+    // The app's identity and version for the my-tv-cleaner (my-v1) fork.
+    // Unique applicationId lets my-tv-cleaner install cleanly alongside upstream CleanYourTV.
     defaultConfig {
-        // Test build 0.5.0-beta1 (a GitHub pre-release, never offered by a release's update check): code 32
-        // installs over 0.4.9-beta1 (31), 0.4.8 (30) and every earlier build with the same key; the 0.5.0 release takes 33.
         applicationId = "com.microponky.tvcleaner"
-        versionCode = 33
-        versionName = "0.5.1-myv1"
+        versionCode = 34
+        versionName = "0.6.0-myv1"
     }
     // STORES-PLAN 1: one codebase, two store builds, the same applicationId and signing certificate.
     // `full` (GitHub and F-Droid) checks GitHub for a newer release and offers the optional add-ons;

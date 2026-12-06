@@ -142,7 +142,16 @@
     <string name="home_row_hub_note">Look, wallpaper, apps, widgets and the screensaver</string>
     <string name="miy_row_home">Home screen</string>
     <string name="miy_row_home_note">Which home screen is in charge, and its updates</string>
-    <string name="miy_preview_caption">This is how the TV will look. Everything below shows here together.</string>
+    <string name="home_preview_title">Live TV preview</string>
+    <string name="home_preview_caption">Tap the preview to open Look and try changes before applying.</string>
+    <string name="miy_preview_live_title">How it will look on TV</string>
+    <string name="miy_preview_draft_badge">Live draft</string>
+    <string name="miy_preview_full">Expand</string>
+    <string name="miy_preview_show">Show</string>
+    <string name="miy_preview_hide">Hide</string>
+    <string name="miy_preview_switch_live">Show live preview</string>
+    <string name="miy_preview_switch_shot">Show TV screenshot</string>
+    <string name="miy_preview_caption">This is how the TV will look before you apply. Everything below updates here live.</string>
     <string name="miy_preview_cd">Preview of the TV\'s home screen with your changes</string>
     <string name="miy_row_look">Look</string>
     <string name="miy_row_wallpaper">Wallpaper</string>
@@ -212,6 +221,7 @@
     <string name="miy_saver_behind">Behind the clock</string>
     <string name="miy_saver_picture">Your home screen picture</string>
     <string name="miy_saver_black">Plain black, best for OLED</string>
+    <string name="miy_saver_glow">Soft glow on black</string>
     <string name="miy_saver_glow_now">Now: a soft glow in the clock\'s colour, the home screen\'s own.</string>
     <string name="miy_saver_where">Only on the home screen, never over Live TV or an app. The TV\'s own screensaver still starts there.</string>
 </resources>

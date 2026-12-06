@@ -101,7 +101,7 @@ private val titleTop = Modifier.padding(top = 20.dp)
 
 // M1 Manage: the app's home once a TV exists. Nothing is more than two taps away.
 @Composable
-fun ManageScreen(state: ManageState, onIntent: (ManageIntent) -> Unit, modifier: Modifier = Modifier) {
+fun ManageScreen(state: ManageState, onIntent: (ManageIntent) -> Unit, modifier: Modifier = Modifier, onOpenPowerTools: (() -> Unit)? = null) {
     val tv = state.current
     val locale = LocalConfiguration.current.locales[0]
     ScreenScaffold(Glow.Tv, modifier, topBar = {
@@ -198,6 +198,14 @@ fun ManageScreen(state: ManageState, onIntent: (ManageIntent) -> Unit, modifier:
                     onClick = { onIntent(ManageIntent.Open(ManageSection.RESTORE_POINT)) })
                 ListDivider()
                 ListRow(stringResource(R.string.manage_row_tvsettings), onClick = { onIntent(ManageIntent.Open(ManageSection.TV_SETTINGS)) })
+                if (onOpenPowerTools != null) {
+                    ListDivider()
+                    ListRow(
+                        "Power Tools",
+                        subtitle = "Wi-Fi Remote, Keyboard, APK Sideloader & RAM Cleaner",
+                        onClick = onOpenPowerTools,
+                    )
+                }
             }
         }
         val others = state.cards.filter { it.id != tv?.id }

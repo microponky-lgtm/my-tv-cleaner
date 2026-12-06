@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Clean Your TV, :feature:connect. English source strings.
+  My TV Cleaner, :feature:connect. English source strings.
   Every string that takes an argument is ICU MessageFormat with NAMED arguments in braces,
   formatted by the app's message helper (android.icu.text.MessageFormat). No printf placeholders,
   no Android plurals elements. Counts go through the plural selector.
@@ -15,7 +15,7 @@
     <string name="action_ok">OK</string>
 
     <!-- S1 Welcome. The overline is the product name, as on the TV launcher. -->
-    <string name="welcome_overline" translatable="false">Clean Your TV</string>
+    <string name="welcome_overline" translatable="false">My TV Cleaner</string>
     <string name="welcome_title">Your TV, tidied up.</string>
     <string name="welcome_body">Switch off the clutter, keep the apps you use, and get a calm home screen. Five minutes. Everything can be put back.</string>
     <string name="welcome_hero_cd">A TV home screen full of sponsored rows turns into a clean one with four apps along the bottom</string>

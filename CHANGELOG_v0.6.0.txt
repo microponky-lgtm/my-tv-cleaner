@@ -1,0 +1,25 @@
+My TV Cleaner v0.6.0-myv1 (versionCode 34) — Unified Jarvis Full-Squad Upgrade
+===============================================================================
+
+1. UI/UX & Brand Polish (ui/design + strings)
+   - Obsidian-indigo Apple-TV-inspired dark-glass palette (Color.kt)
+   - Top-lit gradient glass rims & 3-stop optical specular highlights (Glass.kt)
+   - Rebranded app_name, welcome_overline, and manage_title to "My TV Cleaner"
+
+2. Track B — Live TV Preview & Widgets (feature/launcher + ui/design)
+   - Fixed HubContent gating so live TV preview always renders whenever unsent draft edits exist
+   - Added LiveTvPreviewCard with Live Draft badge, Show/Hide, and full-width Expand modal on Widgets page
+   - Enabled expandable full-width 16:9 preview across ALL Look pages (PinnedPreview.kt)
+   - Upgraded TvPreview.kt to render greeting name, 24h clock, second date, TV health stats, and all top bar buttons live
+   - Surfaced Wi-Fi status warnings, Picture name caption toggle, and Soft Glow screensaver option
+
+3. Track A — Native Power Tools (feature/manage + app)
+   - Embedded native "Power Tools" row directly inside ManageScreen
+   - Refactored PowerToolsScreen to use 100% native CytTheme/Glass tokens (zero hardcoded colors)
+   - Includes Live TV Health, Tactile Wi-Fi Remote, Phone Keyboard -> TV, 1-Tap APK Sideloader,
+     Boost RAM & Cache, Post-Update Drift Check, and Safe Reboot
+
+4. Track C — Release Pipeline & Signing (.github/workflows + app/build.gradle.kts)
+   - applicationId = "com.microponky.tvcleaner", versionCode = 34, versionName = "0.6.0-myv1"
+   - Fast single-flavor :app:assembleFullDebug + automatic signed :app:assembleFullRelease when keystore secrets are set
+   - Added SIGNING_AND_DEPLOY_GUIDE.md

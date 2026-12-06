@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import tv.cleanyour.ui.design.component.UndoSnackbarHost
 import tv.cleanyour.ui.design.component.UndoSnackbarState
 import tv.cleanyour.ui.design.component.rememberUndoSnackbarState
@@ -106,13 +108,27 @@ fun HomeScreen(
             if (busy is Busy.Working) ProgressBar(busy.percent / 100f, Modifier.padding(top = 16.dp))
         }
         // 0.4.8 (PLAN item 3): after a look went to the TV, what the TV shows now; "Send it again" sends the saved
-        // look as "Restore mine" does, so it is a guarded write.
-        state.lookShot?.takeIf { busy == null }?.let { png ->
+        // look as "Restore mine" does, so it is a guarded write. Before any push, show the live TV preview.
+        val shot = state.lookShot?.takeIf { busy == null }
+        if (shot != null) {
             ListGroup(Modifier.padding(top = 16.dp)) {
                 ListRow(stringResource(R.string.home_tv_now_title))
-                TvThumbnail(rememberPng(png), stringResource(R.string.home_tv_now_cd), Modifier.padding(start = 16.dp, end = 16.dp), label = null)
+                TvThumbnail(rememberPng(shot), stringResource(R.string.home_tv_now_cd), Modifier.padding(start = 16.dp, end = 16.dp), label = null)
                 TertiaryButton(stringResource(R.string.home_tv_now_again), { onIntent(HomeScreenIntent.RestoreMine) }, Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
                     guardObscured = true)
+            }
+        } else if (busy == null) {
+            state.sent?.let { sent ->
+                ListGroup(Modifier.padding(top = 16.dp)) {
+                    ListRow(stringResource(R.string.home_preview_title), subtitle = stringResource(R.string.home_preview_caption))
+                    Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                        TvPreview(
+                            sent.toTvLook(lookPicture(sent.picturePath, sample = 8)),
+                            stringResource(R.string.miy_preview_cd),
+                            Modifier.fillMaxWidth().clickable(role = Role.Button) { onIntent(HomeScreenIntent.OpenLook) },
+                        )
+                    }
+                }
             }
         }
         // 0.5.0: the dock and the look moved to Make it yours (D9); this page keeps which home screen is in charge.

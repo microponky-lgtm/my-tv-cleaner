@@ -28,9 +28,10 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.min
 
 // DESIGN-SYSTEM 5.1. Glass is three draws in one drawBehind: fill gradient, specular over the top
-// 40%, 1 dp rim. No offscreen layer, no graphicsLayer alpha, no clip: the specular is a gradient
-// that ends transparent at 40% of the height (TileMode.Clamp keeps it transparent below), and the
-// rim is the same shape inset by half the stroke. Brushes and outlines are built once per size.
+// ~42%, luminous directional 1 dp rim. No offscreen layer, no graphicsLayer alpha, no clip: the
+// specular uses a smooth multi-stop falloff that ends transparent (TileMode.Clamp keeps it clear
+// below), and the rim is the same shape inset by half the stroke with a top-lit gradient brush.
+// Brushes and outlines are built once per size.
 @Immutable
 data class GlassStyle(
     val fillTop: Color,
@@ -39,15 +40,22 @@ data class GlassStyle(
     val rim: Color,
     val rimWidth: Dp = 1.dp,
     val specularFraction: Float = 0.4f,
-    // The highlight's 3-ring outer glow (2, 4 and 6 dp at 12%, 6% and 4%); null on plain glass.
+    // The highlight's 3-ring outer glow (2, 4 and 6 dp); null on plain glass.
     val ring: Color? = null,
 )
 
-fun CytColors.glassStyle(): GlassStyle = GlassStyle(glassFillTop, glassFillBottom, glassSpecular, rim)
+fun CytColors.glassStyle(): GlassStyle = GlassStyle(
+    fillTop = glassFillTop,
+    fillBottom = glassFillBottom,
+    specular = glassSpecular,
+    rim = rim,
+    rimWidth = 1.dp,
+    specularFraction = 0.42f,
+)
 
 fun CytColors.highlightStyle(): GlassStyle = GlassStyle(
     fillTop = highlightFillTop, fillBottom = highlightFillBottom, specular = highlightSpecular,
-    rim = highlightRim, rimWidth = 1.5.dp, specularFraction = 0.45f, ring = highlightRing,
+    rim = highlightRim, rimWidth = 1.5.dp, specularFraction = 0.48f, ring = highlightRing,
 )
 
 internal class GlassGeometry(
@@ -58,12 +66,13 @@ internal class GlassGeometry(
     val rimInset: Float,
     val rimStroke: Stroke,
     val rim: Color,
+    val rimBrush: Brush,
     val rings: List<Ring>,
 ) {
     class Ring(val outline: Outline, val outset: Float, val stroke: Stroke, val color: Color)
 }
 
-private val RingAlphas = floatArrayOf(0.20f, 0.10f, 0.04f) // composite of the 12/6/4% stack, inner to outer
+private val RingAlphas = floatArrayOf(0.24f, 0.11f, 0.045f) // luminous outer halo, inner to outer
 
 internal fun buildGlass(size: Size, layoutDirection: LayoutDirection, density: Density, shape: Shape, style: GlassStyle): GlassGeometry {
     val outline = shape.createOutline(size, layoutDirection, density)
@@ -71,7 +80,19 @@ internal fun buildGlass(size: Size, layoutDirection: LayoutDirection, density: D
     val rimOutline = shape.createOutline(Size((size.width - sw).coerceAtLeast(0f), (size.height - sw).coerceAtLeast(0f)), layoutDirection, density)
     val fill = Brush.verticalGradient(listOf(style.fillTop, style.fillBottom), startY = 0f, endY = size.height)
     val specular = Brush.verticalGradient(
-        listOf(style.specular, style.specular.copy(alpha = 0f)), startY = 0f, endY = size.height * style.specularFraction,
+        0f to style.specular,
+        0.38f to style.specular.copy(alpha = style.specular.alpha * 0.35f),
+        1f to style.specular.copy(alpha = 0f),
+        startY = 0f,
+        endY = size.height * style.specularFraction,
+    )
+    // Top-lit luminous glass border: brighter along the top bevel, tapering gracefully downward.
+    val rimBrush = Brush.verticalGradient(
+        0f to style.rim.copy(alpha = (style.rim.alpha * 1.35f).coerceAtMost(1f)),
+        0.35f to style.rim,
+        1f to style.rim.copy(alpha = (style.rim.alpha * 0.45f).coerceAtLeast(0.06f)),
+        startY = 0f,
+        endY = size.height,
     )
     val rings = style.ring?.let { c ->
         val band = with(density) { 2.dp.toPx() }
@@ -83,14 +104,14 @@ internal fun buildGlass(size: Size, layoutDirection: LayoutDirection, density: D
             )
         }
     }.orEmpty()
-    return GlassGeometry(outline, fill, specular, rimOutline, sw / 2f, Stroke(sw), style.rim, rings)
+    return GlassGeometry(outline, fill, specular, rimOutline, sw / 2f, Stroke(sw), style.rim, rimBrush, rings)
 }
 
 internal fun DrawScope.drawGlass(g: GlassGeometry) {
     for (r in g.rings) translate(-r.outset, -r.outset) { drawOutline(r.outline, r.color, style = r.stroke) }
     drawOutline(g.outline, g.fill)
     drawOutline(g.outline, g.specular)
-    translate(g.rimInset, g.rimInset) { drawOutline(g.rimOutline, g.rim, style = g.rimStroke) }
+    translate(g.rimInset, g.rimInset) { drawOutline(g.rimOutline, g.rimBrush, style = g.rimStroke) }
 }
 
 fun Modifier.glass(shape: Shape, style: GlassStyle): Modifier = drawWithCache {
@@ -99,9 +120,9 @@ fun Modifier.glass(shape: Shape, style: GlassStyle): Modifier = drawWithCache {
 }
 
 // DESIGN-SYSTEM 5.2 as drawn in the approved mockups: one radial gradient on the window
-// background, centre (32% x, 26% y, capped for tall content), core alpha 24% (light 14%), 10% at
-// about half the radius, transparent at the edge. `alpha` is read in the draw lambda, so the
-// colour dip animates without recomposition or layout.
+// background, centre (32% x, 26% y, capped for tall content), smooth 4-stop falloff to
+// transparent at the edge. `alpha` is read in the draw lambda, so the colour dip animates
+// without recomposition or layout.
 fun Modifier.ambientGlow(
     color: Color,
     core: Color = color,
@@ -113,9 +134,10 @@ fun Modifier.ambientGlow(
     val center = Offset(w * 0.32f, min(size.height * 0.26f, w * 0.56f))
     val brush = Brush.radialGradient(
         0f to core.copy(alpha = coreAlpha),
-        0.52f to color.copy(alpha = midAlpha),
+        0.36f to color.copy(alpha = (midAlpha * 1.15f).coerceAtMost(1f)),
+        0.68f to color.copy(alpha = midAlpha * 0.42f),
         1f to color.copy(alpha = 0f),
-        center = center, radius = w * 1.08f,
+        center = center, radius = w * 1.15f,
     )
     onDrawBehind {
         val a = alpha()

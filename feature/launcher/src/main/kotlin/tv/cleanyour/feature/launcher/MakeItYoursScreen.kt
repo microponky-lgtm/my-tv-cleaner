@@ -1,32 +1,47 @@
 package tv.cleanyour.feature.launcher
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import tv.cleanyour.core.flows.Busy
 import tv.cleanyour.core.flows.HomeScreenIntent
 import tv.cleanyour.core.flows.HomeScreenState
+import tv.cleanyour.core.flows.LookPreview
 import tv.cleanyour.core.flows.MakeItYoursIntent
 import tv.cleanyour.core.flows.MakeItYoursState
 import tv.cleanyour.core.flows.SaverBehind
+import tv.cleanyour.core.flows.SecondDate
 import tv.cleanyour.core.flows.MakeItYoursEdits
 import tv.cleanyour.core.flows.StartOn
 import tv.cleanyour.core.flows.TopButton
 import tv.cleanyour.core.flows.withWidgets
+import tv.cleanyour.core.spec.ClockFormats
 import tv.cleanyour.ui.design.component.ActionColumn
 import tv.cleanyour.ui.design.component.Banner
 import tv.cleanyour.ui.design.component.BannerTone
@@ -47,8 +62,11 @@ import tv.cleanyour.ui.design.component.SegmentOption
 import tv.cleanyour.ui.design.component.SegmentedChoice
 import tv.cleanyour.ui.design.component.SwitchRow
 import tv.cleanyour.ui.design.component.TertiaryButton
+import tv.cleanyour.ui.design.component.CytIcon
+import tv.cleanyour.ui.design.component.TvLook
 import tv.cleanyour.ui.design.component.TvPreview
 import tv.cleanyour.ui.design.component.TvThumbnail
+import tv.cleanyour.ui.design.icon.CytIcons
 import tv.cleanyour.ui.design.component.galleryPictureName
 import tv.cleanyour.ui.design.component.lookPicture
 import tv.cleanyour.ui.design.component.rememberPng
@@ -99,6 +117,9 @@ fun MakeItYoursScreen(
             HubPage.WIDGETS -> {
                 ScreenTitle(stringResource(R.string.miy_row_widgets), Modifier.padding(top = 20.dp))
                 NeedsUpdate(settings)
+                home.sent?.let { sent ->
+                    LiveTvPreviewCard(sent, settings, collapsible = true, modifier = Modifier.padding(top = 12.dp))
+                }
                 WidgetsContent(settings, onSettings, onOpenCards, backdrop = lookPicture(home.sent?.picturePath, sample = 16),
                     backdropArgb = home.sent?.backgroundArgb ?: 0xFF101014.toInt())
             }
@@ -145,18 +166,25 @@ private fun ColumnScope.HubContent(home: HomeScreenState, settings: MakeItYoursS
         if (home.busy is Busy.Working) ProgressBar((home.busy as Busy.Working).percent / 100f, Modifier.padding(top = 16.dp))
     }
     if (settings.failed) Banner(stringResource(R.string.miy_failed), BannerTone.WARNING, Modifier.padding(top = 16.dp))
-    // After a send: what the TV shows now (the look's or the settings' screenshot), else the preview with the draft.
+    // Show the live TV preview whenever there are unsent draft changes or no recent TV screenshot;
+    // when a post-push screenshot is available with zero unsent changes, let the user toggle between both.
     val shot = settings.shot ?: home.lookShot
-    if (shot != null && busy == null) {
+    var preferLive by rememberSaveable { mutableStateOf(false) }
+    val showShot = shot != null && busy == null && settings.changes == 0 && !preferLive
+    if (showShot) {
         ListGroup(Modifier.padding(top = 16.dp)) {
             ListRow(stringResource(R.string.home_tv_now_title))
-            TvThumbnail(rememberPng(shot), stringResource(R.string.home_tv_now_cd), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), label = null)
+            TvThumbnail(rememberPng(shot!!), stringResource(R.string.home_tv_now_cd), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), label = null)
+            if (home.sent != null) {
+                TertiaryButton(stringResource(R.string.miy_preview_switch_live), { preferLive = true }, Modifier.padding(start = 4.dp, bottom = 4.dp))
+            }
         }
     } else home.sent?.let { sent ->
-        val p = sent.withWidgets(settings.draft.widgets)
-        Box(Modifier.padding(top = 16.dp)) {
-            TvPreview(p.toTvLook(lookPicture(p.picturePath, sample = 8)), stringResource(R.string.miy_preview_cd), Modifier.fillMaxWidth())
-        }
+        LiveTvPreviewCard(
+            sent, settings, collapsible = false, modifier = Modifier.padding(top = 16.dp),
+            secondaryLabel = if (shot != null && busy == null && settings.changes == 0) stringResource(R.string.miy_preview_switch_shot) else null,
+            onSecondary = if (shot != null && busy == null && settings.changes == 0) ({ preferLive = false }) else null,
+        )
         Body(stringResource(R.string.miy_preview_caption), Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp))
     }
     val idle = busy == null
@@ -349,14 +377,130 @@ private fun ColumnScope.SaverContent(s: MakeItYoursState, onSettings: (MakeItYou
     if (s.reads("clock_wallpaper")) {
         SectionLabel(stringResource(R.string.miy_saver_behind))
         val behind = s.behind
-        ChoiceList(
-            listOf(
-                ChoiceOption(SaverBehind.PICTURE.name, stringResource(R.string.miy_saver_picture), icon = null),
-                ChoiceOption(SaverBehind.BLACK.name, stringResource(R.string.miy_saver_black), icon = null),
-            ),
-            behind.name.takeIf { behind != SaverBehind.GLOW }, { o -> onSettings(MakeItYoursIntent.Behind(SaverBehind.valueOf(o.key))) },
+        val behindOptions = listOfNotNull(
+            ChoiceOption(SaverBehind.PICTURE.name, stringResource(R.string.miy_saver_picture), icon = null),
+            ChoiceOption(SaverBehind.BLACK.name, stringResource(R.string.miy_saver_black), icon = null),
+            if (s.reads("clock_glow")) ChoiceOption(SaverBehind.GLOW.name, stringResource(R.string.miy_saver_glow), icon = null) else null,
         )
-        if (behind == SaverBehind.GLOW) Body(stringResource(R.string.miy_saver_glow_now), Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp))
+        ChoiceList(
+            behindOptions,
+            behind.name.takeIf { behind != SaverBehind.GLOW || s.reads("clock_glow") },
+            { o -> onSettings(MakeItYoursIntent.Behind(SaverBehind.valueOf(o.key))) },
+        )
+        if (behind == SaverBehind.GLOW && !s.reads("clock_glow")) {
+            Body(stringResource(R.string.miy_saver_glow_now), Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp))
+        }
     }
     Body(stringResource(R.string.miy_saver_where), Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp))
+}
+
+@Composable
+private fun liveTvLook(sent: LookPreview, settings: MakeItYoursState): TvLook {
+    val p = sent.withWidgets(settings.draft.widgets)
+    val w = settings.shown.widgets
+    val clock24 = when {
+        settings.reads("clock_format") && w.clockFormat == ClockFormats.H24 -> true
+        settings.reads("clock_format") && w.clockFormat == ClockFormats.H12 -> false
+        else -> null
+    }
+    val secondLine = when (settings.secondDate) {
+        SecondDate.SHAMSI -> stringResource(R.string.widgets_line_shamsi)
+        SecondDate.LUNAR -> stringResource(R.string.widgets_line_lunar)
+        SecondDate.NONE -> ""
+    }
+    val statsLine = if (w.showStats == true && settings.reads("show_stats")) stringResource(R.string.widgets_line_stats) else ""
+    val topApps = if (settings.reads("top_bar_apps")) w.topBarApps.orEmpty().map { settings.name(it) } else emptyList()
+    return p.toTvLook(lookPicture(p.picturePath, sample = 8)).copy(
+        greetingName = w.greetingName.orEmpty().trim(),
+        clock24 = clock24,
+        secondDateLine = secondLine,
+        statsLine = statsLine,
+        showWifi = settings.shows(TopButton.WIFI),
+        showVpn = settings.reads("vpn_pill") && settings.shows(TopButton.VPN),
+        showReorder = settings.shows(TopButton.REORDER),
+        showLibrary = settings.shows(TopButton.LIBRARY),
+        topBarApps = topApps,
+    )
+}
+
+@Composable
+private fun LiveTvPreviewCard(
+    sent: LookPreview,
+    settings: MakeItYoursState,
+    collapsible: Boolean,
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
+    var visible by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val look = liveTvLook(sent, settings)
+    val cd = stringResource(R.string.miy_preview_cd)
+    val c = CytTheme.colors
+    ListGroup(modifier) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = if (visible) 8.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(stringResource(R.string.miy_preview_live_title), Modifier.weight(1f), color = c.textPrimary, style = CytTheme.type.titleMedium)
+            if (settings.changes > 0) {
+                Text(
+                    stringResource(R.string.miy_preview_draft_badge),
+                    Modifier.clip(CytTheme.shapes.pill).background(c.accent.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = c.accent, style = CytTheme.type.overline,
+                )
+            }
+            if (visible) {
+                Row(
+                    Modifier.clip(CytTheme.shapes.pill).background(c.surface2).border(1.dp, c.outline, CytTheme.shapes.pill)
+                        .clickable(role = Role.Button) { expanded = true }.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CytIcon(CytIcons.External, null, tint = c.textPrimary, size = 14.dp)
+                    Text(stringResource(R.string.miy_preview_full), color = c.textPrimary, style = CytTheme.type.labelMedium)
+                }
+            }
+            if (collapsible) {
+                Row(
+                    Modifier.clip(CytTheme.shapes.pill).clickable(role = Role.Button) { visible = !visible }.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(stringResource(if (visible) R.string.miy_preview_hide else R.string.miy_preview_show), color = c.textSecondary, style = CytTheme.type.labelMedium)
+                    CytIcon(if (visible) CytIcons.ChevronUp else CytIcons.ChevronDown, null, tint = c.textSecondary, size = 16.dp)
+                }
+            }
+        }
+        if (visible) {
+            Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = if (secondaryLabel != null) 4.dp else 12.dp)) {
+                TvPreview(look, cd, Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = true })
+            }
+            if (secondaryLabel != null && onSecondary != null) {
+                TertiaryButton(secondaryLabel, onSecondary, Modifier.padding(start = 4.dp, bottom = 4.dp))
+            }
+        }
+    }
+    if (expanded) {
+        Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp))
+                    .background(c.surface2).border(1.dp, c.outline, RoundedCornerShape(20.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.miy_preview_live_title), Modifier.weight(1f), color = c.textPrimary, style = CytTheme.type.titleMedium)
+                    Box(
+                        Modifier.clip(CytTheme.shapes.pill).clickable(role = Role.Button) { expanded = false }.padding(6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CytIcon(CytIcons.Close, stringResource(R.string.action_done), tint = c.textPrimary, size = 20.dp)
+                    }
+                }
+                TvPreview(look, cd, Modifier.fillMaxWidth())
+                Body(stringResource(R.string.miy_preview_caption), Modifier.padding(horizontal = 2.dp))
+            }
+        }
+    }
 }

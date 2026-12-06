@@ -36,27 +36,30 @@ import tv.cleanyour.ui.design.theme.CytTheme
 
 // look2 (spec 4 and 12.2): the TV preview pinned above the Look sheet's list. On the main page it
 // is 184 dp tall at rest and shrinks to 96 dp as the list scrolls (`collapse`, 0 to 1). It never
-// takes more than 30% of the window, and with the pinned footer under 40%; from font scale 1.5 it
-// starts at the compact size, so the list keeps room. On More options and Advanced it stays compact,
-// with a corner button that shows it full size and back.
+// takes more than 30% of the window at rest, and with the pinned footer under 40%; from font scale
+// 1.5 it starts at the compact size, so the list keeps room. On every page (Main, More options and
+// Advanced), tapping the corner button expands it to a full-width 16:9 live preview and back.
 object PinnedPreviewSize {
     val FULL = 184.dp
     val COMPACT = 96.dp
     const val WINDOW_SHARE = 0.30f
     const val WITH_FOOTER_SHARE = 0.40f
+    const val BIG_WINDOW_SHARE = 0.55f
     const val COMPACT_FONT_SCALE = 1.5f
 
     // The preview's height for a `width` wide area in a `window` tall window, with a pinned footer
     // `footer` tall; `collapse` 0 is at rest, 1 scrolled; `mainPage` false is More options or
-    // Advanced (compact unless `big`).
+    // Advanced (compact unless `big`). When `big` is true on any page, expands to full-width 16:9
+    // (capped at BIG_WINDOW_SHARE of the window height).
     fun height(width: Dp, window: Dp, footer: Dp, fontScale: Float, collapse: Float, mainPage: Boolean, big: Boolean): Dp {
+        if (big) return min(width * 9f / 16f, window * BIG_WINDOW_SHARE)
         val natural = min(width * 9f / 16f, FULL)
         var full = min(natural, window * WINDOW_SHARE)
         val compact = min(COMPACT, full)
         if (fontScale >= COMPACT_FONT_SCALE) full = compact
         if (full + footer > window * WITH_FOOTER_SHARE) full = max(compact, window * WITH_FOOTER_SHARE - footer)
         return when {
-            !mainPage -> if (big) natural else compact
+            !mainPage -> compact
             else -> full + (compact - full) * collapse.coerceIn(0f, 1f)
         }
     }
@@ -80,7 +83,7 @@ fun PinnedPreview(
     BoxWithConstraints(modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
         val target = PinnedPreviewSize.height(maxWidth, window, footer, fontScale, collapse, mainPage, big)
         // A scroll moves it at once (it follows the finger); the size button eases.
-        val h by animateDpAsState(target, if (reduced || mainPage) snap() else tween(200), label = "pinnedPreview")
+        val h by animateDpAsState(target, if (reduced || (mainPage && !big && collapse > 0f)) snap() else tween(200), label = "pinnedPreview")
         val w = min(h * 16f / 9f, maxWidth)
         Box(Modifier.width(w)) {
             if (look != null) {
@@ -96,7 +99,7 @@ fun PinnedPreview(
                         style = CytTheme.type.bodySmall)
                 }
             }
-            if (!mainPage && onToggleBig != null) {
+            if (onToggleBig != null) {
                 Box(
                     Modifier.align(Alignment.BottomEnd).size(48.dp).clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onToggleBig).semantics { contentDescription = toggleLabel },

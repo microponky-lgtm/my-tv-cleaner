@@ -40,7 +40,7 @@
     <string name="widgets_stats_sub">Every 10 seconds</string>
     <string name="widgets_line_stats" formatted="false">CPU 14% · Memory 1.2 GB free · Storage 61% free</string>
     <string name="widgets_caption_name">Picture name</string>
-    <string name="widgets_caption_sub">Switched below</string>
+    <string name="widgets_caption_sub">For picture collections</string>
     <string name="widgets_line_caption">The picture\'s name</string>
     <string name="widgets_retro_name">Retro</string>
     <string name="widgets_retro_sub">Add-on card</string>

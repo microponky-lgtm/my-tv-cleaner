@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Clean Your TV, :app. English source strings.
+  My TV Cleaner, :app. English source strings.
   Every string that takes an argument is ICU MessageFormat with NAMED arguments in braces,
   formatted by the app's message helper (android.icu.text.MessageFormat). App-level strings only;
   screen strings live in the feature modules.

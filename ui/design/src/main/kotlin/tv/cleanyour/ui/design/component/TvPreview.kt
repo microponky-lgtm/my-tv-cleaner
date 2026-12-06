@@ -163,6 +163,16 @@ data class TvLook(
     val highlight: HighlightChoice = HighlightChoice.GLASS,
     val dockColours: List<Color> = emptyList(),
     val otherColours: List<Color> = emptyList(),
+    // Live widget preview fields (all default to unchanged 2.7/3.0 behaviour):
+    val greetingName: String = "",
+    val clock24: Boolean? = null,
+    val secondDateLine: String = "",
+    val statsLine: String = "",
+    val showWifi: Boolean = true,
+    val showVpn: Boolean = false,
+    val showReorder: Boolean = false,
+    val showLibrary: Boolean = false,
+    val topBarApps: List<String> = emptyList(),
 )
 
 private const val TV_W = 960f
@@ -372,11 +382,16 @@ private fun DrawScope.tint(look: TvLook) {
 private fun Header(look: TvLook, tv: Tv) {
     val accent = look.accent
     val festive = accent != null && look.greeting.isNotEmpty()
-    val greeting = when {
+    val baseGreeting = when {
         festive -> look.greeting
         look.dayGreeting.isNotEmpty() -> look.dayGreeting
         look.minuteOfDay >= 0 -> stringResource(dayPart(look.minuteOfDay))
         else -> ""
+    }
+    val greeting = if (!festive && baseGreeting.isNotEmpty() && look.greetingName.isNotBlank()) {
+        "$baseGreeting, ${look.greetingName.trim()}"
+    } else {
+        baseGreeting
     }
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (look.crop) 0.6f else 1f }) {
         // show_greeting false: the greeting is GONE (MainActivity.java:467 at b06ab21), so the clock moves up.
@@ -388,9 +403,17 @@ private fun Header(look: TvLook, tv: Tv) {
         val clockBottom = clockBottom(look)
         // header_white (MainActivity.java:468-472 at b06ab21): the date and the line before it in full white.
         val dateColour = if (look.brightDate) WHITE else WHITE.copy(alpha = 0xA6 / 255f)
+        val use24h = look.clock24 == true && look.minuteOfDay >= 0
+        val clockText = if (use24h) {
+            val h = (look.minuteOfDay / 60).coerceIn(0, 23).toString().padStart(2, '0')
+            val m = (look.minuteOfDay % 60).coerceIn(0, 59).toString().padStart(2, '0')
+            "$h:$m"
+        } else {
+            look.clock
+        }
         Row(Modifier.bottomAt(tv, 56f, clockBottom), verticalAlignment = Alignment.Bottom) {
-            Text(look.clock, maxLines = 1, style = tv.text(52f, FontWeight.Light, em = -0.04f))
-            if (look.minuteOfDay >= 0) {
+            Text(clockText, maxLines = 1, style = tv.text(52f, FontWeight.Light, em = -0.04f))
+            if (look.minuteOfDay >= 0 && !use24h) {
                 Text(stringResource(if (look.minuteOfDay < 720) R.string.cyt_tv_am else R.string.cyt_tv_pm), Modifier.padding(start = tv.u(6f), bottom = tv.u(8f)),
                     maxLines = 1, style = tv.text(15f, FontWeight.Medium, WHITE.copy(alpha = 0xB3 / 255f), em = 0.08f))
             }
@@ -406,6 +429,16 @@ private fun Header(look: TvLook, tv: Tv) {
         if (look.date.isNotEmpty() && look.dateBelow) {
             Text(look.date, Modifier.offset(tv.u(56f), tv.u(clockBottom + 4f + (DATE_LINE - 14f * OUTFIT_LINE) / 2f)), maxLines = 1,
                 style = tv.text(14f, color = dateColour, em = 0.14f))
+        }
+        var underY = clockBottom + (if (look.date.isNotEmpty() && look.dateBelow) 4f + DATE_LINE else 0f) + 6f
+        if (look.secondDateLine.isNotBlank()) {
+            Text(look.secondDateLine.uppercase(), Modifier.offset(tv.u(56f), tv.u(underY)), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = tv.text(11f, FontWeight.Medium, WHITE.copy(alpha = 0xD9 / 255f), em = 0.10f))
+            underY += 16f
+        }
+        if (look.statsLine.isNotBlank()) {
+            Text(look.statsLine.uppercase(), Modifier.offset(tv.u(56f), tv.u(underY)), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = tv.text(10f, FontWeight.Medium, WHITE.copy(alpha = 0xC4 / 255f), em = 0.08f))
         }
         Buttons(look, tv)
     }
@@ -453,9 +486,41 @@ private fun Buttons(look: TvLook, tv: Tv) {
             Pill(TvIcons.gear, null, icon, tv, if (festive) FestiveIcon.MARIGOLD else null)
         } else {
             if (look.inputs) Pill(TvIcons.input, if (look.roundInputs) null else stringResource(R.string.cyt_tv_inputs), icon, tv, if (festive) FestiveIcon.BELL else null)
-            Pill(TvIcons.wifi, if (round) null else stringResource(R.string.cyt_tv_wifi), if (look.wifiGreen) GREEN_WIFI else icon, tv, if (festive) FestiveIcon.DIYA else null)
+            look.topBarApps.take(3).forEach { appName ->
+                AppBadgePill(appName, tv)
+            }
+            if (look.showWifi) Pill(TvIcons.wifi, if (round) null else stringResource(R.string.cyt_tv_wifi), if (look.wifiGreen) GREEN_WIFI else icon, tv, if (festive) FestiveIcon.DIYA else null)
+            if (look.showVpn) VpnPill(if (round) null else "VPN", tv)
+            if (look.showReorder) Pill(TvIcons.reorder, if (round) null else "Reorder", icon, tv)
+            if (look.showLibrary) Pill(TvIcons.library, null, icon, tv)
             Pill(TvIcons.gear, if (round) null else stringResource(R.string.cyt_tv_settings), icon, tv, if (festive) FestiveIcon.MARIGOLD else null)
         }
+    }
+}
+
+@Composable
+private fun AppBadgePill(name: String, tv: Tv) {
+    val shape = RoundedCornerShape(tv.u(21f))
+    Box(
+        Modifier.size(tv.u(42f)).background(Color(0xFF3A4060), shape).border(tv.u(1f), WHITE.copy(alpha = 0x38 / 255f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(name.trim().take(1).uppercase(), maxLines = 1, style = tv.text(17f, FontWeight.SemiBold))
+    }
+}
+
+@Composable
+private fun VpnPill(label: String?, tv: Tv) {
+    val shape = RoundedCornerShape(tv.u(21f))
+    Row(
+        Modifier.height(tv.u(42f)).then(if (label == null) Modifier.width(tv.u(42f)) else Modifier)
+            .background(Color(0xFF1F8F4A), shape)
+            .padding(start = if (label == null) 0.dp else tv.u(14f), end = if (label == null) 0.dp else tv.u(18f)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (label == null) Arrangement.Center else Arrangement.spacedBy(tv.u(8f)),
+    ) {
+        Image(TvIcons.lock, null, Modifier.size(tv.u(20f)), colorFilter = ColorFilter.tint(WHITE))
+        if (label != null) Text(label, maxLines = 1, style = tv.text(15f, FontWeight.Medium, em = 0.01f))
     }
 }
 
@@ -764,6 +829,18 @@ private object TvIcons {
     val input = icon(
         "input",
         "M18,7V4c0,-1.1 -0.9,-2 -2,-2H8C6.9,2 6,2.9 6,4v3H5v6l3,6v3h8v-3l3,-6V7H18zM8,4h8v3h-2V5h-1v2h-2V5h-1v2H8V4z",
+    )
+    val lock = icon(
+        "lock",
+        "M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10C20,8.9 19.1,8 18,8zM9,6c0,-1.66 1.34,-3 3,-3s3,1.34 3,3v2H9V6z",
+    )
+    val reorder = icon(
+        "reorder",
+        "M9,3L5,7h3v7h2V7h3L9,3zM16,17v-7h-2v7h-3l4,4 4,-4h-3z",
+    )
+    val library = icon(
+        "library",
+        "M4,4h7v7H4V4zM13,4h7v7h-7V4zM4,13h7v7H4v-7zM13,13h7v7h-7v-7z",
     )
 }
 

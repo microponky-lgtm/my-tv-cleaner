@@ -142,11 +142,12 @@ internal val WIDGETS: List<WidgetEntry> = listOf(
         toggle = { _, on -> MakeItYoursIntent.Stats(on) },
         configKeys = listOf("show_stats"),
     ),
-    // Shown, but switched by the Picture names switch under the strip (the one place 0.5.0 switches it).
+    // Directly toggleable when picture collections are active; otherwise explains why when tapped.
     WidgetEntry(
         "caption", WidgetPlace.UNDER_BUTTONS, R.string.widgets_caption_name, R.string.widgets_caption_sub,
         line = { stringResource(R.string.widgets_line_caption) },
         on = { it.shown.wallpaper.captions == true && it.captionsWork },
+        toggle = { s, on -> if (s.captionsWork) MakeItYoursIntent.Captions(on) else null },
         configKeys = listOf("wallpaper_captions"),
     ),
     // The Retro card: added and removed in Cards and modules (the pick opens it). The Play build has no add-ons.
@@ -973,9 +974,9 @@ private fun ColumnScope.ButtonsEditor(s: MakeItYoursState, onIntent: (MakeItYour
     // The Wi-Fi button: its colours, the network name with round icons, and what OK on it opens.
     if (s.shows(TopButton.WIFI) || look == ButtonsLook.MENU) {
         val green = s.reads("wifi_status_color")
-        val warn = green && w.wifiStatusColor == true && s.reads("wifi_status_warnings")
+        val warn = s.reads("wifi_status_warnings")
         val name = look == ButtonsLook.ICONS && s.reads("wifi_label_width")
-        if (green || name) {
+        if (green || warn || name) {
             Label(stringResource(R.string.widgets_wifi_label))
             ListGroup {
                 if (green) {
@@ -983,12 +984,12 @@ private fun ColumnScope.ButtonsEditor(s: MakeItYoursState, onIntent: (MakeItYour
                         subtitle = stringResource(R.string.widgets_wifi_green_sub))
                 }
                 if (warn) {
-                    ListDivider()
+                    if (green) ListDivider()
                     SwitchRow(stringResource(R.string.widgets_wifi_warn), w.wifiStatusWarnings == true, { onIntent(MakeItYoursIntent.WifiWarnings(it)) },
                         subtitle = stringResource(R.string.widgets_wifi_warn_sub))
                 }
                 if (name) {
-                    if (green) ListDivider()
+                    if (green || warn) ListDivider()
                     SwitchRow(stringResource(R.string.widgets_wifi_name), (w.wifiLabelWidth ?: 0) > 0, { onIntent(MakeItYoursIntent.WifiName(it)) },
                         subtitle = stringResource(R.string.widgets_wifi_name_sub))
                 }
@@ -1048,7 +1049,13 @@ private fun ColumnScope.UnderButtonsEditor(s: MakeItYoursState, onIntent: (MakeI
     var note by rememberSaveable { mutableStateOf<String?>(null) }
     val captionsOn = s.shown.wallpaper.captions == true
     val switchBelow = stringResource(R.string.widgets_caption_switch)
-    PlaceStrip(s, WidgetPlace.UNDER_BUTTONS, placeName(WidgetPlace.UNDER_BUTTONS), onIntent, note = note, onNote = { note = it })
+    val noCaptionsNote = stringResource(R.string.widgets_caption_none)
+    PlaceStrip(
+        s, WidgetPlace.UNDER_BUTTONS, placeName(WidgetPlace.UNDER_BUTTONS), onIntent,
+        onFixed = if (!s.captionsWork) ({ note = noCaptionsNote }) else null,
+        fixedLabel = if (!s.captionsWork) stringResource(R.string.widgets_later_action) else null,
+        note = note, onNote = { note = it },
+    )
     val callout = when {
         !s.captionsWork -> R.string.widgets_caption_none
         captionsOn -> R.string.widgets_caption_showing

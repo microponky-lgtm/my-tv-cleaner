@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Clean Your TV, :feature:manage. English source strings.
+  My TV Cleaner, :feature:manage. English source strings.
   Every string that takes an argument is ICU MessageFormat with NAMED arguments in braces,
   formatted by the app's message helper (android.icu.text.MessageFormat). No printf placeholders,
   no Android plurals elements. Counts go through the plural selector.
@@ -24,7 +24,7 @@
     <string name="gate_failed">We couldn\'t confirm it\'s you, so nothing was changed.</string>
 
     <!-- M1 Manage -->
-    <string name="manage_title" translatable="false">Clean Your TV</string>
+    <string name="manage_title" translatable="false">My TV Cleaner</string>
     <string name="manage_settings_cd">App settings</string>
     <string name="manage_tv_title">{tv}, {room}</string>
     <string name="manage_tv_title_noroom">{tv}</string>

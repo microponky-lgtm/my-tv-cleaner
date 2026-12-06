@@ -97,6 +97,7 @@ import tv.cleanyour.feature.setup.SetupFlow
     @Serializable data class Customise(val tvId: String) : Dest
     @Serializable data class Restore(val tvId: String) : Dest
     @Serializable data class TvSettings(val tvId: String) : Dest
+    @Serializable data class PowerTools(val tvId: String) : Dest
     @Serializable data object AppSettings : Dest
     // 0.3.2 B1, B2: the report preview; kind is ReportKind.key ("tv" or "problem").
     @Serializable data class Report(val kind: String, val tvId: String? = null) : Dest
@@ -129,6 +130,7 @@ internal fun applyRoute(stack: MutableList<NavKey>, route: String, noTvs: Boolea
         "leftovers" -> id?.let { Dest.Leftovers(it) }
         "restore" -> id?.let { Dest.Restore(it) }
         "tvsettings" -> id?.let { Dest.TvSettings(it) }
+        "powertools" -> id?.let { Dest.PowerTools(it) }
         "appsettings" -> Dest.AppSettings
         "report" -> id?.let { k -> ReportKind.of(k) }?.let { k -> if (k != ReportKind.PROBLEM && parts.getOrNull(2) == null) null else Dest.Report(k.key, parts.getOrNull(2)) }
         "back" -> return if (stack.size > 1) { stack.removeAt(stack.lastIndex); true } else false
@@ -304,7 +306,11 @@ fun AppRoot(graph: AppGraph, start: Dest, onExit: () -> Unit) {
                         m.dispatch(tv.cleanyour.core.flows.ManageIntent.Resumed)
                         onPauseOrDispose { m.dispatch(tv.cleanyour.core.flows.ManageIntent.Paused) }
                     }
-                    ManageScreen(state, m::dispatch)
+                    ManageScreen(
+                        state,
+                        m::dispatch,
+                        onOpenPowerTools = state.current?.id?.let { id -> { go("powertools/${id.value}") } },
+                    )
                 }
                 entry<Dest.SwitchedOff> { key ->
                     val m = rememberMachine("off:${key.tvId}") { graph.switchedOff(it, TvId(key.tvId)) }
@@ -376,6 +382,9 @@ fun AppRoot(graph: AppGraph, start: Dest, onExit: () -> Unit) {
                     val state by m.state.collectAsStateWithLifecycle()
                     LaunchedEffect(m) { m.effects.collect { onManageEffect(it) } }
                     TvSettingsScreen(state, m::dispatch, onBack = { go("back") })
+                }
+                entry<Dest.PowerTools> { key ->
+                    PowerToolsScreen(graph, TvId(key.tvId), onBack = { go("back") })
                 }
                 entry<Dest.Report> { key ->
                     val kind = ReportKind.of(key.kind) ?: ReportKind.PROBLEM
