@@ -104,7 +104,8 @@ jobs:
           BADGING=$("$BT/aapt2" dump badging "$OUT_APK" | head -1)
           export VER_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           export VER_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-          export SIGNER_SHA=$("$BT/apksigner" verify --print-certs "$OUT_APK" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '[:space:]')
+          export SIGNER_SHA=$("$BT/apksigner" verify --print-certs "$OUT_APK" | grep -i "SHA-256 digest:" | head -1 | awk '{print $NF}' | tr -d '[:space:]')
+          [ -n "$SIGNER_SHA" ] || { echo "ERROR: Failed to extract SIGNER_SHA"; "$BT/apksigner" verify --print-certs "$OUT_APK"; exit 1; }
 
           echo "Launcher built: v$VER_NAME (code $VER_CODE), size=$APK_SIZE, sha256=$APK_SHA, signer=$SIGNER_SHA"
 
