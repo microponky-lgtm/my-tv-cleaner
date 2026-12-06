@@ -91,8 +91,8 @@ object Store : StorePorts {
 
     private val MYV_SUFFIX = Regex("-myv([0-9]+)$")
 
-    const val RELEASES_URL = "https://api.github.com/repos/microponky-lgtm/my-tv-cleaner/releases/latest"
-    const val FEED_URL = "https://github.com/microponky-lgtm/my-tv-cleaner/releases.atom"
+    const val RELEASES_URL = "https://api.github.com/repos/microponky-lgtm/Android-TV-Cleaner-App/releases/latest"
+    const val FEED_URL = "https://github.com/microponky-lgtm/Android-TV-Cleaner-App/releases.atom"
     private const val MAX_BODY = 2 * 1024 * 1024
-    const val RELEASE_PAGE = "https://github.com/microponky-lgtm/my-tv-cleaner/releases"
+    const val RELEASE_PAGE = "https://github.com/microponky-lgtm/Android-TV-Cleaner-App/releases"
 }

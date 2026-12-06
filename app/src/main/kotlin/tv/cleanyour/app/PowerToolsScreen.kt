@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tv.cleanyour.core.flows.AccessResult
@@ -78,6 +80,7 @@ import tv.cleanyour.core.session.ExecSpec
 import tv.cleanyour.core.session.InstallOutcome
 import tv.cleanyour.core.session.SessionHold
 import tv.cleanyour.core.session.TvSession
+import tv.cleanyour.core.trust.PinnedLauncher
 import tv.cleanyour.ui.design.component.CytTopBar
 import tv.cleanyour.ui.design.component.Gap
 import tv.cleanyour.ui.design.component.PrimaryButton
@@ -112,6 +115,8 @@ private data class TvHealthSnapshot(
     val storageFree: String = "--",
     val storageTotal: String = "--",
     val foregroundApp: String = "--",
+    val launcherName: String? = null,
+    val launcherCode: Long? = null,
 )
 
 private data class AnimationScalesSnapshot(
@@ -176,7 +181,7 @@ private fun queryDisplayName(context: Context, uri: Uri): String {
     return uri.lastPathSegment?.substringAfterLast('/') ?: "app.apk"
 }
 
-private fun parseHealth(meminfo: String, dfOut: String, focusOut: String): TvHealthSnapshot {
+private fun parseHealth(freeOut: String, meminfo: String, dfOut: String, focusOut: String, launcherOut: String): TvHealthSnapshot {
     var memTotalKb = 0L
     var memAvailKb = 0L
     var memFreeKb = 0L
@@ -194,9 +199,22 @@ private fun parseHealth(meminfo: String, dfOut: String, focusOut: String): TvHea
             }
         }
     }
-    val effectiveAvailKb = if (memAvailKb > 0L) memAvailKb else (memFreeKb + buffersKb + cachedKb).coerceAtMost(memTotalKb)
-    val totalMb = (memTotalKb / 1024L).toInt()
-    val usedMb = ((memTotalKb - effectiveAvailKb).coerceAtLeast(0L) / 1024L).toInt()
+    var totalMb = (memTotalKb / 1024L).toInt()
+    var usedMb = 0
+    val memRow = freeOut.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("Mem:") }
+    if (memRow != null) {
+        val cols = memRow.split(Regex("\\s+"))
+        val t = cols.getOrNull(1)?.toIntOrNull() ?: 0
+        val u = cols.getOrNull(2)?.toIntOrNull() ?: 0
+        if (t > 0) {
+            totalMb = t
+            usedMb = u.coerceIn(0, t)
+        }
+    }
+    if (usedMb <= 0 && memTotalKb > 0L) {
+        val avail = if (memAvailKb in 1L until memTotalKb) memAvailKb else (memFreeKb + buffersKb + cachedKb).coerceIn(0L, memTotalKb)
+        usedMb = ((memTotalKb - avail).coerceAtLeast(0L) / 1024L).toInt()
+    }
 
     var storageFree = "--"
     var storageTotal = "--"
@@ -213,12 +231,16 @@ private fun parseHealth(meminfo: String, dfOut: String, focusOut: String): TvHea
     val focusPkg = Regex("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/")
         .find(focusOut)?.groupValues?.getOrNull(1) ?: "Home / Idle"
 
+    val lCode = Regex("versionCode=(\\d+)").find(launcherOut)?.groupValues?.getOrNull(1)?.toLongOrNull()
+    val lName = Regex("versionName=([^\\s]+)").find(launcherOut)?.groupValues?.getOrNull(1)
     return TvHealthSnapshot(
         ramUsedMb = usedMb,
         ramTotalMb = totalMb,
         storageFree = storageFree,
         storageTotal = storageTotal,
         foregroundApp = focusPkg,
+        launcherName = lName,
+        launcherCode = lCode,
     )
 }
 
@@ -405,10 +427,12 @@ fun PowerToolsScreen(
         scope.launch {
             try {
                 withTvSession { s ->
+                    val freeOut = execRaw(s, "free -m").stdout
                     val mem = execRaw(s, "cat /proc/meminfo").stdout
                     val df = execRaw(s, "df -h /data").stdout
                     val focus = execRaw(s, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2").stdout
-                    health = parseHealth(mem, df, focus)
+                    val lOut = execRaw(s, "dumpsys package com.gathin.tvhome | grep -E 'versionCode=|versionName=' | head -n 4").stdout
+                    health = parseHealth(freeOut, mem, df, focus, lOut)
                     animScales = readAnimationScales(s)
                     statusText = "TV connected & synced"
                     statusTone = StatusTone.SUCCESS
@@ -422,13 +446,21 @@ fun PowerToolsScreen(
         }
     }
 
-    fun sendKey(keycode: Int, label: String) {
-        tapHaptic()
-        scope.launch {
+    val keyQueue = remember(tvId) { Channel<Pair<Int, String>>(Channel.UNLIMITED) }
+    LaunchedEffect(tvId) {
+        for (first in keyQueue) {
+            val batch = mutableListOf(first)
+            delay(110L)
+            while (batch.size < 8) {
+                val next = keyQueue.tryReceive().getOrNull() ?: break
+                batch += next
+            }
+            val codes = batch.joinToString(" ") { it.first.toString() }
+            val summary = if (batch.size == 1) batch[0].second else "${batch.last().second} (×${batch.size})"
             try {
                 withTvSession { s ->
-                    execRaw(s, "input keyevent $keycode", timeoutMs = 8_000L)
-                    statusText = "Sent $label"
+                    execRaw(s, "input keyevent $codes", timeoutMs = 8_000L)
+                    statusText = "Sent $summary"
                     statusTone = StatusTone.SUCCESS
                 }
             } catch (t: Throwable) {
@@ -436,6 +468,11 @@ fun PowerToolsScreen(
                 statusTone = StatusTone.DANGER
             }
         }
+    }
+
+    fun sendKey(keycode: Int, label: String) {
+        tapHaptic()
+        keyQueue.trySend(keycode to label)
     }
 
     fun sendTypedText(pressEnter: Boolean) {
@@ -557,10 +594,12 @@ fun PowerToolsScreen(
                 withTvSession { s ->
                     execRaw(s, "am kill-all", timeoutMs = 15_000L)
                     execRaw(s, "pm trim-caches 512M", timeoutMs = 20_000L)
+                    val freeOut = execRaw(s, "free -m").stdout
                     val mem = execRaw(s, "cat /proc/meminfo").stdout
                     val df = execRaw(s, "df -h /data").stdout
                     val focus = execRaw(s, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2").stdout
-                    health = parseHealth(mem, df, focus)
+                    val lOut = execRaw(s, "dumpsys package com.gathin.tvhome | grep -E 'versionCode=|versionName=' | head -n 4").stdout
+                    health = parseHealth(freeOut, mem, df, focus, lOut)
                     statusText = "RAM & caches cleaned!"
                     statusTone = StatusTone.SUCCESS
                 }
@@ -1035,6 +1074,20 @@ fun PowerToolsScreen(
                     Text(
                         "Active app: ${h?.foregroundApp ?: "--"}",
                         color = c.textTertiary,
+                        style = CytTheme.type.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val lCode = h?.launcherCode
+                    val lLabel = when {
+                        lCode == null -> "TV Launcher: checking..."
+                        lCode >= PinnedLauncher.VERSION_CODE -> "TV Launcher: v${h.launcherName ?: "?"} (latest ✓)"
+                        else -> "TV Launcher: v${h.launcherName ?: "?"} (bundled latest: v${PinnedLauncher.VERSION_NAME})"
+                    }
+                    Text(
+                        lLabel,
+                        color = if (lCode != null && lCode >= PinnedLauncher.VERSION_CODE) c.ok else c.warn,
                         style = CytTheme.type.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

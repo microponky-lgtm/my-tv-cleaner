@@ -1,0 +1,137 @@
+name: Promote to Public Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Short release notes for the public GitHub Release (optional)"
+        type: string
+        default: "Stable release with latest TV profiles, Live TV Preview, Power Tools Pro, and performance improvements."
+      update_public_readme:
+        description: "Sync PUBLIC_README.md to Android-TV-Cleaner-App README.md"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    env:
+      PUBLIC_REPO: microponky-lgtm/Android-TV-Cleaner-App
+    steps:
+      - name: Checkout my-v1 with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: my-v1
+          submodules: recursive
+
+      - name: Verify required secrets
+        env:
+          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          APP_KEYSTORE_B64: ${{ secrets.APP_KEYSTORE_B64 }}
+          APP_KEYSTORE_PASS: ${{ secrets.APP_KEYSTORE_PASS }}
+          APP_KEY_ALIAS: ${{ secrets.APP_KEY_ALIAS }}
+          APP_KEY_PASS: ${{ secrets.APP_KEY_PASS }}
+        run: |
+          for v in PUBLIC_RELEASE_TOKEN APP_KEYSTORE_B64 APP_KEYSTORE_PASS APP_KEY_ALIAS APP_KEY_PASS; do
+            if [ -z "${!v:-}" ]; then
+              echo "ERROR: Missing required secret $v" >&2
+              exit 1
+            fi
+          done
+
+      - name: Read app version
+        id: ver
+        run: |
+          VER_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          VER_CODE=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          [ -n "$VER_NAME" ] || { echo "Failed to read versionName" >&2; exit 1; }
+          echo "name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build & sign public release APK
+        env:
+          APP_KEYSTORE_B64: ${{ secrets.APP_KEYSTORE_B64 }}
+          APP_KEYSTORE_PASS: ${{ secrets.APP_KEYSTORE_PASS }}
+          APP_KEY_ALIAS: ${{ secrets.APP_KEY_ALIAS }}
+          APP_KEY_PASS: ${{ secrets.APP_KEY_PASS }}
+          VER_NAME: ${{ steps.ver.outputs.name }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleFullRelease
+          UNSIGNED=$(ls app/build/outputs/apk/full/release/*.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -1)
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          echo "$APP_KEYSTORE_B64" | base64 -d > "$WORK/app.p12"
+          "$BT/zipalign" -f -p 4 "$UNSIGNED" "$WORK/aligned.apk"
+          mkdir -p release-dist
+          OUT_APK="release-dist/MyTVCleaner-v${VER_NAME}.apk"
+          "$BT/apksigner" sign             --ks "$WORK/app.p12"             --ks-type PKCS12             --ks-key-alias "$APP_KEY_ALIAS"             --ks-pass env:APP_KEYSTORE_PASS             --key-pass env:APP_KEY_PASS             --v1-signing-enabled false             --v2-signing-enabled true             --v3-signing-enabled true             --v4-signing-enabled false             --out "$OUT_APK"             "$WORK/aligned.apk"
+          "$BT/apksigner" verify --print-certs "$OUT_APK"
+          (cd release-dist && sha256sum "MyTVCleaner-v${VER_NAME}.apk" > "MyTVCleaner-v${VER_NAME}.apk.sha256")
+          cat "release-dist/MyTVCleaner-v${VER_NAME}.apk.sha256"
+
+      - name: Sync professional README.md to public releases repo
+        if: ${{ inputs.update_public_readme }}
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          PUB=$(mktemp -d)
+          if ! git clone "https://x-access-token:${GH_TOKEN}@github.com/${PUBLIC_REPO}.git" "$PUB"; then
+            mkdir -p "$PUB"
+            git -C "$PUB" init -b main
+            git -C "$PUB" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${PUBLIC_REPO}.git"
+          fi
+          cp PUBLIC_README.md "$PUB/README.md"
+          cp LICENSE "$PUB/LICENSE"
+          git -C "$PUB" config user.name "my-tv-cleaner-bot"
+          git -C "$PUB" config user.email "actions@users.noreply.github.com"
+          git -C "$PUB" add README.md LICENSE
+          if ! git -C "$PUB" diff --cached --quiet; then
+            git -C "$PUB" commit -m "Update README & LICENSE for ${{ steps.ver.outputs.tag }}"
+            git -C "$PUB" push -u origin HEAD:main
+          else
+            echo "Public README already up to date."
+          fi
+
+      - name: Publish official release to Android-TV-Cleaner-App
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER_NAME: ${{ steps.ver.outputs.name }}
+          VER_CODE: ${{ steps.ver.outputs.code }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          APK="release-dist/MyTVCleaner-v${VER_NAME}.apk"
+          SHA_FILE="release-dist/MyTVCleaner-v${VER_NAME}.apk.sha256"
+          SHA_HEX=$(cut -d' ' -f1 "$SHA_FILE")
+          BODY=$(cat <<EOF
+          ${NOTES}
+
+          ### Verification
+          - **Version:** \`${VER_NAME}\` (code \`${VER_CODE}\`)
+          - **SHA-256:** \`${SHA_HEX}\`
+          EOF
+          )
+          if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$SHA_FILE" --repo "$PUBLIC_REPO" --clobber
+            gh release edit "$TAG" --repo "$PUBLIC_REPO" --title "My TV Cleaner ${TAG}" --notes "$BODY" --latest
+          else
+            gh release create "$TAG" "$APK" "$SHA_FILE" --repo "$PUBLIC_REPO" --target main --title "My TV Cleaner ${TAG}" --notes "$BODY" --latest
+          fi
+          echo "Published ${TAG} to https://github.com/${PUBLIC_REPO}/releases/tag/${TAG}"
