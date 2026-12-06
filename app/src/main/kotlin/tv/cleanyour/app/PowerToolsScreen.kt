@@ -1087,7 +1087,7 @@ fun PowerToolsScreen(
                     }
                     Text(
                         lLabel,
-                        color = if (lCode != null && lCode >= PinnedLauncher.VERSION_CODE) c.ok else c.warn,
+                        color = if (lCode != null && lCode >= PinnedLauncher.VERSION_CODE) c.success else c.warning,
                         style = CytTheme.type.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
