@@ -28,14 +28,14 @@ object TrustRoots {
 // build when the asset differs.
 object PinnedLauncher {
     const val ASSET_NAME = "cleanyourtv-launcher.apk"
-    const val UPSTREAM_COMMIT = "d7b0d4a5284d3934a1fce192bd4e2f43aa1fbf97"
+    const val UPSTREAM_COMMIT = "4f3576552871be4485e3e093220687adbc576028"
     const val PACKAGE = "com.gathin.tvhome"
-    const val VERSION_CODE = 12L
-    const val VERSION_NAME = "3.3"
-    const val SIZE = 594_073L
-    const val SHA256 = "38458c96b8a2b24ee12c3b877aaf1a76775bff1f8833056bd3672f449bcb0b3a"
+    const val VERSION_CODE = 15L
+    const val VERSION_NAME = "3.6"
+    const val SIZE = 589809L
+    const val SHA256 = "96ce9ba20de4641fe2ceb05da20e86d581a130fb3cb730ee025b8aa638ca9b27"
     // SHA-256 of the signing certificate (DER), "O=cleanyourtv, CN=Clean Your TV launcher", v2 and v3.
-    const val SIGNER_SHA256 = "576418154bec6505bfc709ccaa6ae85b6e09d98eb89f4a25147ca1b4b0505132"
+    const val SIGNER_SHA256 = "a7fa06a64892082937f970788c5b624320d13803c5b6e7895801823479ba2515"
 }
 
 // The TV curtain bundled in the phone app (RFC-CURTAIN-1): module :tv:curtain of this repo, built
@@ -51,7 +51,7 @@ object PinnedCurtain {
     const val VERSION_NAME = "0.1"
     const val SIZE = 65_955L
     const val SHA256 = "eb21e112c97121a3ed7f4db1c7fbf2169bc172a14bb3f8ca781079de4651662e"
-    const val SIGNER_SHA256 = PinnedLauncher.SIGNER_SHA256
+    const val SIGNER_SHA256 = "576418154bec6505bfc709ccaa6ae85b6e09d98eb89f4a25147ca1b4b0505132"
 }
 
 // LauncherPin over the BlobStore's bundled asset. bundled() refuses an asset whose bytes are not the
