@@ -1,6 +1,8 @@
 name: Sync Upstream & Build APK
 
 on:
+  schedule:
+    - cron: '0 3 * * 0'
   workflow_dispatch:
     inputs:
       rebuild_launcher:
@@ -10,6 +12,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: sync-upstream-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   sync-and-build:
@@ -63,7 +69,7 @@ jobs:
           EOF
 
       - name: Rebuild, sign, and pin newest Launcher APK
-        if: ${{ inputs.rebuild_launcher }}
+        if: ${{ github.event_name == 'schedule' || inputs.rebuild_launcher }}
         env:
           UPSTREAM_FULL_SHA: ${{ steps.upstream.outputs.full_sha }}
           LAUNCHER_KEYSTORE_B64: ${{ secrets.LAUNCHER_KEYSTORE_B64 }}
@@ -146,7 +152,62 @@ jobs:
           EOF
 
       - name: Verify profiles, trust pins, and build fullDebug APK
-        run: ./gradlew :core:spec:convertProfiles :core:trust:verifyLauncherPin :core:trust:verifyCurtainPin :app:assembleFullDebug
+        run: |
+          set -euo pipefail
+          ./gradlew :core:spec:convertProfiles :core:trust:verifyLauncherPin :core:trust:verifyCurtainPin :app:assembleFullDebug --console=plain
+          mkdir -p dist-apks
+          cp app/build/outputs/apk/full/debug/app-full-debug.apk dist-apks/app-full-debug.apk
+
+      - name: Detect optional release signing secrets
+        id: signing
+        env:
+          APP_KEYSTORE_B64: ${{ secrets.APP_KEYSTORE_B64 }}
+          APP_KEYSTORE_PASS: ${{ secrets.APP_KEYSTORE_PASS }}
+          APP_KEY_ALIAS: ${{ secrets.APP_KEY_ALIAS }}
+          APP_KEY_PASS: ${{ secrets.APP_KEY_PASS }}
+        run: |
+          if [ -n "$APP_KEYSTORE_B64" ] && [ -n "$APP_KEYSTORE_PASS" ] && [ -n "$APP_KEY_ALIAS" ] && [ -n "$APP_KEY_PASS" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected. Building and signing Full Release APK as well."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not set. Falling back gracefully to app-full-debug.apk."
+          fi
+
+      - name: Build and sign Full Release APK
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APP_KEYSTORE_B64: ${{ secrets.APP_KEYSTORE_B64 }}
+          APP_KEYSTORE_PASS: ${{ secrets.APP_KEYSTORE_PASS }}
+          APP_KEY_ALIAS: ${{ secrets.APP_KEY_ALIAS }}
+          APP_KEY_PASS: ${{ secrets.APP_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleFullRelease --console=plain
+
+          UNSIGNED_APK=$(ls app/build/outputs/apk/full/release/*-unsigned.apk app/build/outputs/apk/full/release/*.apk 2>/dev/null | head -n 1)
+          [ -n "$UNSIGNED_APK" ] || { echo "ERROR: Release APK not found."; exit 1; }
+
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+
+          printf '%s' "$APP_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$WORK/release.keystore"
+
+          "$BT/zipalign" -f -p 4 "$UNSIGNED_APK" "$WORK/aligned.apk"
+          "$BT/apksigner" sign \
+            --ks "$WORK/release.keystore" \
+            --ks-pass "env:APP_KEYSTORE_PASS" \
+            --ks-key-alias "$APP_KEY_ALIAS" \
+            --key-pass "env:APP_KEY_PASS" \
+            --v1-signing-enabled false \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --out dist-apks/app-full-release.apk \
+            "$WORK/aligned.apk"
+
+          "$BT/apksigner" verify --verbose --print-certs dist-apks/app-full-release.apk
 
       - name: Commit synced upstream updates to my-v1
         run: |
@@ -160,9 +221,10 @@ jobs:
             echo "Already up to date with upstream."
           fi
 
-      - name: Upload synced installable APK
+      - name: Upload synced installable APK(s)
         uses: actions/upload-artifact@v4
         with:
           name: my-tv-cleaner-synced-apk
-          path: app/build/outputs/apk/full/debug/app-full-debug.apk
+          path: dist-apks/*.apk
           if-no-files-found: error
+          retention-days: 30

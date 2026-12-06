@@ -2,12 +2,17 @@ name: Build My TV Cleaner APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish or update a GitHub Release tagged v<versionName> with the built APK"
+        type: boolean
+        default: true
   push:
     branches:
       - my-v1
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-my-apk-${{ github.ref }}
@@ -30,6 +35,31 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Extract app version from app/build.gradle.kts
+        id: version
+        run: |
+          set -euo pipefail
+          python3 - << 'EOF'
+          import os, pathlib, re
+
+          txt = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          m_name = re.search(r'versionName\s*=\s*"([^"]+)"', txt)
+          m_code = re.search(r'versionCode\s*=\s*(\d+)', txt)
+          assert m_name, "ERROR: versionName not found in app/build.gradle.kts"
+          assert m_code, "ERROR: versionCode not found in app/build.gradle.kts"
+
+          version_name = m_name.group(1)
+          version_code = m_code.group(1)
+          tag = f"v{version_name}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"version_name={version_name}\n")
+              f.write(f"version_code={version_code}\n")
+              f.write(f"tag={tag}\n")
+
+          print(f"Detected app version: {version_name} (code {version_code}, tag {tag})")
+          EOF
 
       - name: Build Full Debug APK
         run: |
@@ -96,3 +126,41 @@ jobs:
           path: dist-apks/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish or update GitHub Release
+        if: (github.event_name == 'workflow_dispatch' && inputs.publish_release) || (github.event_name != 'workflow_dispatch' && steps.signing.outputs.enabled == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          SIGNED_RELEASE: ${{ steps.signing.outputs.enabled }}
+        run: |
+          set -euo pipefail
+
+          if [ "$SIGNED_RELEASE" = "true" ] && [ -f "dist-apks/app-full-release.apk" ]; then
+            RELEASE_APK="dist-apks/app-full-release.apk"
+            BUILD_KIND="Signed Full Release APK"
+          else
+            RELEASE_APK="dist-apks/app-full-debug.apk"
+            BUILD_KIND="Full Debug APK (add APP_KEYSTORE_* secrets for signed release builds)"
+          fi
+
+          NOTES=$(printf 'Automated build of My TV Cleaner %s (versionCode %s).\n\n- Asset: `%s` (%s)\n- Commit: `%s`' \
+            "$VERSION_NAME" "$VERSION_CODE" "$(basename "$RELEASE_APK")" "$BUILD_KIND" "$GITHUB_SHA")
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub Release $RELEASE_TAG with $RELEASE_APK..."
+            gh release upload "$RELEASE_TAG" "$RELEASE_APK" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "My TV Cleaner $RELEASE_TAG" \
+              --notes "$NOTES" \
+              --latest
+          else
+            echo "Creating GitHub Release $RELEASE_TAG with $RELEASE_APK..."
+            gh release create "$RELEASE_TAG" "$RELEASE_APK" \
+              --target "$GITHUB_SHA" \
+              --title "My TV Cleaner $RELEASE_TAG" \
+              --notes "$NOTES" \
+              --latest
+          fi

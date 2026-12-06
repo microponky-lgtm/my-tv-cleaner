@@ -11,7 +11,7 @@ import tv.cleanyour.core.registry.getSmall
 import tv.cleanyour.core.trust.DownloadHosts
 
 // The full build (GitHub and F-Droid, STORES-PLAN 1): everything the app did before the store
-// flavours, unchanged.
+// flavours, pointed at the My TV Cleaner fork repository for self-update checks and releases.
 object Store : StorePorts {
     override val flavour = "full"
     override val hosts: Set<String> = DownloadHosts.ALL
@@ -26,13 +26,13 @@ object Store : StorePorts {
     // unauthenticated limit is 60 requests an hour per IP address, which a phone behind a carrier's shared
     // address (CGNAT) or a VPN shares with everyone else there, and the API then answers 403 or 429 and the check
     // said only "couldn't check". So when the API gives no tag, the releases feed on github.com (no API limit) is
-    // read instead: its newest tag without a hyphen is the latest release, as /releases/latest never returns a test
+    // read instead: its newest stable or -myv release tag is used, as /releases/latest never returns a test
     // build. When neither gives a tag, the diagnostics log (and so a problem report) says why, for each.
     override fun updateChecker(http: HttpFetcher) = updateChecker(http) { CytLog.i(it) }
 
     internal fun updateChecker(http: HttpFetcher, io: CoroutineDispatcher = Dispatchers.IO, log: (String) -> Unit) = UpdateChecker { current ->
         val (api, apiWhy) = read(http, RELEASES_URL, io)
-        val fromApi = api?.let { Regex("\"tag_name\"\\s*:\\s*\"v?([0-9][0-9A-Za-z.]*)\"").find(it)?.groupValues?.get(1) }
+        val fromApi = api?.let { Regex("\"tag_name\"\\s*:\\s*\"v?([0-9][0-9A-Za-z.]*(?:-myv[0-9]+)?)\"").find(it)?.groupValues?.get(1) }
         val tag = fromApi ?: run {
             val (feed, feedWhy) = read(http, FEED_URL, io)
             val fromFeed = feed?.let { latestInFeed(it) }
@@ -58,14 +58,18 @@ object Store : StorePorts {
         null to e.javaClass.simpleName
     }
 
-    // The newest release in the Atom feed (newest first) whose tag has no hyphen: a test build's tag has one
-    // ("v0.4.6-beta3"), and /releases/latest never returns those either.
+    // The newest release in the Atom feed (newest first) whose tag has no hyphen or uses the
+    // fork's -myv<N> release suffix: a test build's tag ("v0.4.6-beta3") is skipped, and
+    // /releases/latest never returns those either.
     internal fun latestInFeed(atom: String): String? =
-        Regex("/releases/tag/v?([0-9][0-9A-Za-z.-]*)\"").findAll(atom).map { it.groupValues[1] }.firstOrNull { '-' !in it }
+        Regex("/releases/tag/v?([0-9][0-9A-Za-z.-]*)\"").findAll(atom)
+            .map { it.groupValues[1] }
+            .firstOrNull { '-' !in it || MYV_SUFFIX.containsMatchIn(it) }
 
     // Whether the latest release `tag` is worth offering to `current`: any other version, as before,
     // except on a test build ("0.3.5-test1", a GitHub pre-release that /releases/latest never
     // returns), which is offered only a higher version or its own release, never the one before it.
+    // Fork builds ("0.7.0-myv1" -> "0.7.0-myv2") also compare their numeric myv revision.
     internal fun offered(tag: String, current: String): Boolean {
         if (tag == current) return false
         if ('-' !in current) return true
@@ -77,13 +81,18 @@ object Store : StorePorts {
             val y = b.getOrElse(i) { 0 }
             if (x != y) return x > y
         }
+        val tagMyv = MYV_SUFFIX.find(tag)?.groupValues?.get(1)?.toIntOrNull()
+        val curMyv = MYV_SUFFIX.find(current)?.groupValues?.get(1)?.toIntOrNull()
+        if (tagMyv != null && curMyv != null) return tagMyv > curMyv
         return '-' !in tag
     }
 
     override fun addOnFetcher(make: () -> ArtifactFetcher): ArtifactFetcher = make()
 
-    const val RELEASES_URL = "https://api.github.com/repos/udhaykumarbala/cleanyourtv-app/releases/latest"
-    const val FEED_URL = "https://github.com/udhaykumarbala/cleanyourtv-app/releases.atom"
+    private val MYV_SUFFIX = Regex("-myv([0-9]+)$")
+
+    const val RELEASES_URL = "https://api.github.com/repos/microponky-lgtm/my-tv-cleaner/releases/latest"
+    const val FEED_URL = "https://github.com/microponky-lgtm/my-tv-cleaner/releases.atom"
     private const val MAX_BODY = 2 * 1024 * 1024
-    const val RELEASE_PAGE = "https://github.com/udhaykumarbala/cleanyourtv-app/releases"
+    const val RELEASE_PAGE = "https://github.com/microponky-lgtm/my-tv-cleaner/releases"
 }

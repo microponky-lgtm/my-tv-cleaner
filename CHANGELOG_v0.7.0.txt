@@ -1,0 +1,21 @@
+My TV Cleaner v0.7.0-myv1 (versionCode 35) — Complete End-to-End Polished Release
+================================================================================
+
+1. Power Tools Pro (4-Tab Native CytTheme/Glass Suite — app/.../PowerToolsScreen.kt)
+   - Clean 4-tab segmented bar: Remote | Speed | Apps | Sideload
+   - Remote: Tactile D-Pad, Back/Home/Play/Volume/Settings + Inputs (keyevent 178) + Phone Keyboard -> TV
+   - Speed (Keep TV Light & Zippy):
+     * TV Fluency & Animation Speed Tuner (1-tap Instant 0x / Snappy 0.5x / Stock 1.0x)
+     * 1-Tap Live TV Screenshot (pulled via ADB, 16:9 glass preview, Save to Pictures/MyTVCleaner)
+     * Live TV Health (RAM/Storage/Active App), Boost RAM & Cache, Post-Update Drift Check, Safe Reboot
+   - Apps: Installed TV App Manager (pm list packages -3, search, 1-tap Open, Force Stop, Uninstall with confirm)
+   - Sideload: 1-Tap APK Sideloader with live percentage progress bar & automatic temp cleanup
+
+2. Custom Adaptive Icon & In-App Self-Updater
+   - Custom obsidian-indigo + electric-cyan TV/lightning adaptive icon (foreground, background, monochrome)
+   - In-app "Check for updates" repointed to microponky-lgtm/my-tv-cleaner with -myv<N> tag comparison
+
+3. Seamless Auto-Release & Weekly Upstream Sync
+   - versionCode = 35, versionName = "0.7.0-myv1", applicationId = "com.microponky.tvcleaner"
+   - build-my-apk.yml auto-publishes GitHub Releases (v0.7.0-myv1) for 1-tap in-app update checks
+   - sync-upstream.yml runs weekly on Sundays (plus 1-click manual) with optional permanent release signing

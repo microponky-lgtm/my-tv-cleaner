@@ -1,11 +1,17 @@
 package tv.cleanyour.app
 
+import android.content.ContentValues
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,10 +20,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,11 +50,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -53,6 +68,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tv.cleanyour.core.flows.AccessResult
 import tv.cleanyour.core.model.RawShell
+import tv.cleanyour.core.model.RemoteDir
+import tv.cleanyour.core.model.RemotePath
 import tv.cleanyour.core.model.Sha256
 import tv.cleanyour.core.model.ShellLine
 import tv.cleanyour.core.model.TvId
@@ -74,6 +91,19 @@ import tv.cleanyour.ui.design.theme.glass
 
 private enum class StatusTone { NEUTRAL, ACTIVE, SUCCESS, WARNING, DANGER }
 
+private enum class PowerTab(val label: String) {
+    REMOTE("Remote"),
+    SPEED("Speed"),
+    APPS("Apps"),
+    SIDELOAD("Sideload"),
+}
+
+private enum class AnimationPreset(val label: String, val scaleLabel: String, val scaleValue: String) {
+    INSTANT("Instant", "0x", "0"),
+    SNAPPY("Snappy", "0.5x", "0.5"),
+    STOCK("Stock", "1.0x", "1.0"),
+}
+
 private data class TvHealthSnapshot(
     val ramUsedMb: Int = 0,
     val ramTotalMb: Int = 0,
@@ -82,11 +112,31 @@ private data class TvHealthSnapshot(
     val foregroundApp: String = "--",
 )
 
+private data class AnimationScalesSnapshot(
+    val window: String = "--",
+    val transition: String = "--",
+    val animator: String = "--",
+) {
+    fun matchingPreset(): AnimationPreset? {
+        val w = window.toFloatOrNull() ?: return null
+        val t = transition.toFloatOrNull() ?: return null
+        val a = animator.toFloatOrNull() ?: return null
+        return when {
+            w == 0f && t == 0f && a == 0f -> AnimationPreset.INSTANT
+            w == 0.5f && t == 0.5f && a == 0.5f -> AnimationPreset.SNAPPY
+            w == 1f && t == 1f && a == 1f -> AnimationPreset.STOCK
+            else -> null
+        }
+    }
+}
+
 private data class DriftCheckSnapshot(
     val disabledCount: Int,
     val enabledCount: Int,
     val reEnabledBloat: List<String>,
 )
+
+private val SAFE_PACKAGE_RE = Regex("^[A-Za-z0-9_.]+$")
 
 private val DriftBloatWatchlist = listOf(
     "com.google.android.tvlauncher",
@@ -171,6 +221,62 @@ private fun parsePackageList(output: String): List<String> =
         .filter { it.isNotEmpty() }
         .toList()
 
+private fun normalizeScaleValue(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return "1.0"
+    val parsed = trimmed.toFloatOrNull() ?: return trimmed
+    return when (parsed) {
+        0f -> "0"
+        0.5f -> "0.5"
+        1f -> "1.0"
+        else -> trimmed
+    }
+}
+
+private fun friendlyAppLabel(pkg: String): String {
+    val parts = pkg.split('.').filter { it.isNotBlank() }
+    val raw = when {
+        parts.isEmpty() -> pkg
+        parts.size >= 2 && parts.last().lowercase() in setOf("android", "tv", "app", "mobile", "atv", "leanback") ->
+            parts[parts.lastIndex - 1]
+        else -> parts.last()
+    }
+    return raw.replace('_', ' ').replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+    }
+}
+
+private fun saveScreenshotToGallery(context: Context, pngBytes: ByteArray): Result<String> = runCatching {
+    val fileName = "MyTVCleaner_${System.currentTimeMillis()}.png"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MyTVCleaner")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not create gallery entry")
+        try {
+            resolver.openOutputStream(uri)?.use { it.write(pngBytes) }
+                ?: error("Could not write screenshot")
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+        "Pictures/MyTVCleaner/$fileName"
+    } else {
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.cacheDir
+        val out = File(dir, fileName)
+        out.writeBytes(pngBytes)
+        out.name
+    }
+}
+
 @Composable
 fun PowerToolsScreen(
     graph: AppGraph,
@@ -184,15 +290,30 @@ fun PowerToolsScreen(
     val tv = remember(tvId) { graph.tvs.tvs.value.firstOrNull { it.id == tvId } }
     val tvTitle = tv?.nickname ?: "Your TV"
 
+    var activeTab by remember { mutableStateOf(PowerTab.REMOTE) }
     var statusText by remember { mutableStateOf("Ready") }
     var statusTone by remember { mutableStateOf(StatusTone.NEUTRAL) }
     var busy by remember { mutableStateOf(false) }
+
+    // Speed & Health state
     var health by remember { mutableStateOf<TvHealthSnapshot?>(null) }
+    var animScales by remember { mutableStateOf<AnimationScalesSnapshot?>(null) }
     var driftReport by remember { mutableStateOf<DriftCheckSnapshot?>(null) }
+    var screenshotBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var screenshotBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var confirmReboot by remember { mutableStateOf(false) }
+
+    // Remote state
     var keyboardText by remember { mutableStateOf("") }
+
+    // Apps manager state
+    var userApps by remember { mutableStateOf<List<String>?>(null) }
+    var appSearchQuery by remember { mutableStateOf("") }
+    var confirmUninstallPkg by remember { mutableStateOf<String?>(null) }
+
+    // Sideload state
     var sideloadProgress by remember { mutableFloatStateOf(0f) }
     var sideloadingName by remember { mutableStateOf<String?>(null) }
-    var confirmReboot by remember { mutableStateOf(false) }
 
     val statusColor = when (statusTone) {
         StatusTone.NEUTRAL -> c.textSecondary
@@ -231,10 +352,21 @@ fun PowerToolsScreen(
         }
     }
 
+    suspend fun readAnimationScales(s: TvSession): AnimationScalesSnapshot {
+        val w = execRaw(s, "settings get global window_animation_scale", timeoutMs = 8_000L).stdout
+        val t = execRaw(s, "settings get global transition_animation_scale", timeoutMs = 8_000L).stdout
+        val a = execRaw(s, "settings get global animator_duration_scale", timeoutMs = 8_000L).stdout
+        return AnimationScalesSnapshot(
+            window = normalizeScaleValue(w),
+            transition = normalizeScaleValue(t),
+            animator = normalizeScaleValue(a),
+        )
+    }
+
     fun refreshHealth() {
         if (busy) return
         busy = true
-        statusText = "Reading TV health..."
+        statusText = "Syncing TV health..."
         statusTone = StatusTone.ACTIVE
         scope.launch {
             try {
@@ -243,6 +375,7 @@ fun PowerToolsScreen(
                     val df = execRaw(s, "df -h /data").stdout
                     val focus = execRaw(s, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2").stdout
                     health = parseHealth(mem, df, focus)
+                    animScales = readAnimationScales(s)
                     statusText = "TV connected & synced"
                     statusTone = StatusTone.SUCCESS
                 }
@@ -290,6 +423,88 @@ fun PowerToolsScreen(
                 }
             } catch (t: Throwable) {
                 statusText = "Text send failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun applyAnimationPreset(preset: AnimationPreset) {
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Setting animation speed to ${preset.label} (${preset.scaleLabel})..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                val v = preset.scaleValue
+                withTvSession { s ->
+                    execRaw(s, "settings put global window_animation_scale $v", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global transition_animation_scale $v", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global animator_duration_scale $v", timeoutMs = 8_000L)
+                    animScales = readAnimationScales(s)
+                    statusText = "Animation speed set to ${preset.label} (${preset.scaleLabel})"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "Speed update failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun captureScreenshot() {
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Capturing TV screen..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                val snapPath = RemotePath(RemoteDir.TMP, listOf("cyt_snap.png"))
+                withTvSession { s ->
+                    execRaw(s, "mkdir -p ${RemoteDir.TMP.path}", timeoutMs = 8_000L)
+                    try {
+                        execRaw(s, "screencap -p ${snapPath.absolute}", timeoutMs = 15_000L)
+                        val bytes = s.pull(snapPath, 12 * 1024 * 1024L)
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            ?: error("Screenshot image could not be decoded")
+                        screenshotBytes = bytes
+                        screenshotBitmap = decoded
+                        statusText = "TV screenshot captured (${bytes.size / 1024} KB)"
+                        statusTone = StatusTone.SUCCESS
+                    } finally {
+                        runCatching { execRaw(s, "rm -f ${snapPath.absolute}", timeoutMs = 8_000L) }
+                    }
+                }
+            } catch (t: Throwable) {
+                statusText = "Screenshot failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun saveCapturedScreenshot() {
+        val bytes = screenshotBytes ?: return
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Saving screenshot to Photos..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                val savedPath = withContext(Dispatchers.IO) {
+                    saveScreenshotToGallery(context, bytes).getOrThrow()
+                }
+                statusText = "Saved to $savedPath"
+                statusTone = StatusTone.SUCCESS
+            } catch (t: Throwable) {
+                statusText = "Save failed: ${t.message ?: "error"}"
                 statusTone = StatusTone.DANGER
             } finally {
                 busy = false
@@ -353,6 +568,105 @@ fun PowerToolsScreen(
                 }
             } catch (t: Throwable) {
                 statusText = "Drift check failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun loadUserApps() {
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Loading installed TV apps..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    val out = execRaw(s, "pm list packages -3", timeoutMs = 15_000L).stdout
+                    val list = parsePackageList(out)
+                        .filter { SAFE_PACKAGE_RE.matches(it) }
+                        .distinct()
+                        .sortedBy { friendlyAppLabel(it).lowercase() }
+                    userApps = list
+                    statusText = "Loaded ${list.size} user-installed app(s)"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "App list failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun openApp(pkg: String) {
+        if (busy || !SAFE_PACKAGE_RE.matches(pkg)) return
+        tapHaptic()
+        busy = true
+        statusText = "Opening $pkg..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    execRaw(s, "monkey -p $pkg -c android.intent.category.LAUNCHER 1", timeoutMs = 10_000L)
+                    statusText = "Launched ${friendlyAppLabel(pkg)}"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "Open failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun stopApp(pkg: String) {
+        if (busy || !SAFE_PACKAGE_RE.matches(pkg)) return
+        tapHaptic()
+        busy = true
+        statusText = "Stopping $pkg..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    execRaw(s, "am force-stop $pkg", timeoutMs = 10_000L)
+                    statusText = "Stopped ${friendlyAppLabel(pkg)}"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "Force-stop failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun uninstallApp(pkg: String) {
+        if (busy || !SAFE_PACKAGE_RE.matches(pkg)) return
+        tapHaptic()
+        busy = true
+        statusText = "Uninstalling $pkg..."
+        statusTone = StatusTone.WARNING
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    val res = execRaw(s, "pm uninstall $pkg", timeoutMs = 25_000L)
+                    if (res.stdout.contains("Success", ignoreCase = true) || res.exit == 0) {
+                        userApps = userApps?.filterNot { it == pkg }
+                        statusText = "Uninstalled ${friendlyAppLabel(pkg)}"
+                        statusTone = StatusTone.SUCCESS
+                    } else {
+                        statusText = "Uninstall failed: ${res.stdout.trim().ifEmpty { res.stderr.trim() }}"
+                        statusTone = StatusTone.DANGER
+                    }
+                }
+            } catch (t: Throwable) {
+                statusText = "Uninstall failed: ${t.message ?: "error"}"
                 statusTone = StatusTone.DANGER
             } finally {
                 busy = false
@@ -434,6 +748,12 @@ fun PowerToolsScreen(
         refreshHealth()
     }
 
+    LaunchedEffect(activeTab) {
+        if (activeTab == PowerTab.APPS && userApps == null && !busy) {
+            loadUserApps()
+        }
+    }
+
     if (confirmReboot) {
         AlertDialog(
             onDismissRequest = { confirmReboot = false },
@@ -475,6 +795,33 @@ fun PowerToolsScreen(
         )
     }
 
+    confirmUninstallPkg?.let { targetPkg ->
+        AlertDialog(
+            onDismissRequest = { confirmUninstallPkg = null },
+            containerColor = c.surface2,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textSecondary,
+            title = { Text("Uninstall ${friendlyAppLabel(targetPkg)}?", style = CytTheme.type.titleLarge) },
+            text = {
+                Text(
+                    "This removes $targetPkg and its app data from $tvTitle. You can reinstall it later from the Play Store or Sideload tab.",
+                    style = CytTheme.type.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUninstallPkg = null
+                    uninstallApp(targetPkg)
+                }) { Text("Uninstall", color = c.danger, style = CytTheme.type.labelLarge) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUninstallPkg = null }) {
+                    Text("Cancel", color = c.textSecondary, style = CytTheme.type.labelLarge)
+                }
+            },
+        )
+    }
+
     ScreenScaffold(
         glow = Glow.Tv,
         topBar = {
@@ -493,9 +840,9 @@ fun PowerToolsScreen(
         },
     ) {
         ScreenTitle("Power Tools", Modifier.padding(top = 12.dp))
-        Gap(16.dp)
+        Gap(14.dp)
 
-        // Live status bar
+        // Live status strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -529,212 +876,593 @@ fun PowerToolsScreen(
                 color = if (busy) c.textTertiary else c.accent,
                 style = CytTheme.type.labelMedium,
                 modifier = Modifier
-                    .clickable(enabled = !busy, role = Role.Button) { refreshHealth() }
+                    .clickable(enabled = !busy, role = Role.Button) {
+                        if (activeTab == PowerTab.APPS) loadUserApps() else refreshHealth()
+                    }
                     .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
             )
         }
 
+        Gap(12.dp)
+
+        // 4-tab segmented bar
+        PowerTabBar(
+            selected = activeTab,
+            onSelect = { tab ->
+                tapHaptic()
+                activeTab = tab
+            },
+        )
+
         Gap(16.dp)
 
-        // 1. Live TV Health Card
-        PowerCard(title = "TV Health") {
-            val h = health
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                MetricBlock("RAM Used", if (h != null && h.ramTotalMb > 0) "${h.ramUsedMb} / ${h.ramTotalMb} MB" else "--")
-                MetricBlock("Free Storage", if (h != null) "${h.storageFree} / ${h.storageTotal}" else "--")
+        when (activeTab) {
+            PowerTab.REMOTE -> {
+                // Tactile Wi-Fi Remote
+                PowerCard(title = "Wi-Fi Remote") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RemoteCircleButton("▲", onClick = { sendKey(19, "Up") })
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RemoteCircleButton("◀", onClick = { sendKey(21, "Left") })
+                            RemoteCircleButton("OK", primary = true, onClick = { sendKey(23, "OK") })
+                            RemoteCircleButton("▶", onClick = { sendKey(22, "Right") })
+                        }
+                        RemoteCircleButton("▼", onClick = { sendKey(20, "Down") })
+
+                        Spacer(Modifier.height(6.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RemotePillButton("Back", Modifier.weight(1f)) { sendKey(4, "Back") }
+                            RemotePillButton("Home", Modifier.weight(1f)) { sendKey(3, "Home") }
+                            RemotePillButton("Play/Pause", Modifier.weight(1f)) { sendKey(85, "Play/Pause") }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RemotePillButton("Vol -", Modifier.weight(1f)) { sendKey(25, "Vol -") }
+                            RemotePillButton("Mute", Modifier.weight(1f)) { sendKey(164, "Mute") }
+                            RemotePillButton("Vol +", Modifier.weight(1f)) { sendKey(24, "Vol +") }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RemotePillButton("Settings", Modifier.weight(1f)) { sendKey(176, "Settings") }
+                            RemotePillButton("Inputs", Modifier.weight(1f)) { sendKey(178, "Inputs") }
+                        }
+                    }
+                }
+
+                Gap(16.dp)
+
+                // Phone Keyboard -> TV
+                PowerCard(title = "Phone Keyboard → TV") {
+                    OutlinedTextField(
+                        value = keyboardText,
+                        onValueChange = { keyboardText = it },
+                        placeholder = {
+                            Text(
+                                "Type search, email, or Wi-Fi password...",
+                                color = c.textTertiary,
+                                style = CytTheme.type.bodyMedium,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CytTheme.shapes.small,
+                        textStyle = CytTheme.type.bodyLarge,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = c.textPrimary,
+                            unfocusedTextColor = c.textPrimary,
+                            focusedContainerColor = c.surface1,
+                            unfocusedContainerColor = c.surface1,
+                            focusedBorderColor = c.accent,
+                            unfocusedBorderColor = c.outlineStrong,
+                            cursorColor = c.accent,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendTypedText(pressEnter = true) }),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryButton(
+                            text = "Send Text",
+                            onClick = { sendTypedText(pressEnter = false) },
+                            modifier = Modifier.weight(1f),
+                            enabled = !busy && keyboardText.isNotBlank(),
+                        )
+                        PrimaryButton(
+                            text = "Send + Enter",
+                            onClick = { sendTypedText(pressEnter = true) },
+                            modifier = Modifier.weight(1f),
+                            enabled = !busy && keyboardText.isNotBlank(),
+                            guardObscured = false,
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Active app: ${h?.foregroundApp ?: "--"}",
-                color = c.textTertiary,
-                style = CytTheme.type.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
 
-        Gap(16.dp)
-
-        // 2. Tactile Wi-Fi Remote
-        PowerCard(title = "Wi-Fi Remote") {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                RemoteCircleButton("▲", onClick = { sendKey(19, "Up") })
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RemoteCircleButton("◀", onClick = { sendKey(21, "Left") })
-                    RemoteCircleButton("OK", primary = true, onClick = { sendKey(23, "OK") })
-                    RemoteCircleButton("▶", onClick = { sendKey(22, "Right") })
-                }
-                RemoteCircleButton("▼", onClick = { sendKey(20, "Down") })
-
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RemotePillButton("Back", Modifier.weight(1f)) { sendKey(4, "Back") }
-                    RemotePillButton("Home", Modifier.weight(1f)) { sendKey(3, "Home") }
-                    RemotePillButton("Play/Pause", Modifier.weight(1f)) { sendKey(85, "Play/Pause") }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RemotePillButton("Vol -", Modifier.weight(1f)) { sendKey(25, "Vol -") }
-                    RemotePillButton("Mute", Modifier.weight(1f)) { sendKey(164, "Mute") }
-                    RemotePillButton("Vol +", Modifier.weight(1f)) { sendKey(24, "Vol +") }
-                    RemotePillButton("Settings", Modifier.weight(1f)) { sendKey(176, "Settings") }
-                }
-            }
-        }
-
-        Gap(16.dp)
-
-        // 3. Phone Keyboard -> TV
-        PowerCard(title = "Phone Keyboard → TV") {
-            OutlinedTextField(
-                value = keyboardText,
-                onValueChange = { keyboardText = it },
-                placeholder = {
+            PowerTab.SPEED -> {
+                // Live TV Health
+                PowerCard(title = "Live TV Health") {
+                    val h = health
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        MetricBlock(
+                            "RAM Used",
+                            if (h != null && h.ramTotalMb > 0) "${h.ramUsedMb} / ${h.ramTotalMb} MB" else "--",
+                        )
+                        MetricBlock(
+                            "Free Storage",
+                            if (h != null) "${h.storageFree} / ${h.storageTotal}" else "--",
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        "Type search, email, or Wi-Fi password...",
+                        "Active app: ${h?.foregroundApp ?: "--"}",
                         color = c.textTertiary,
+                        style = CytTheme.type.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassActionPill(
+                                label = "Boost RAM & Cache",
+                                tint = c.onSuccessContainer,
+                                fill = c.successContainer,
+                                borderColor = c.success.copy(alpha = 0.45f),
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                onClick = { boostRam() },
+                            )
+                            GlassActionPill(
+                                label = "Safe Reboot TV",
+                                tint = c.onDangerContainer,
+                                fill = c.dangerContainer,
+                                borderColor = c.danger.copy(alpha = 0.45f),
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                onClick = { confirmReboot = true },
+                            )
+                        }
+                        SecondaryButton(
+                            text = "Post-Update Drift Check",
+                            onClick = { runDriftCheck() },
+                            enabled = !busy,
+                        )
+                        driftReport?.let { report ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CytTheme.shapes.small)
+                                    .background(c.surface1)
+                                    .border(1.dp, c.outline, CytTheme.shapes.small)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    "Disabled: ${report.disabledCount} apps · Enabled: ${report.enabledCount} apps",
+                                    color = c.textPrimary,
+                                    style = CytTheme.type.labelMedium,
+                                )
+                                if (report.reEnabledBloat.isEmpty()) {
+                                    Text(
+                                        "No common stock launcher or bloat packages re-enabled.",
+                                        color = c.success,
+                                        style = CytTheme.type.bodySmall,
+                                    )
+                                } else {
+                                    Text(
+                                        "Active stock packages (${report.reEnabledBloat.size}): ${report.reEnabledBloat.joinToString(", ")}",
+                                        color = c.warning,
+                                        style = CytTheme.type.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Gap(16.dp)
+
+                // TV Fluency & Animation Speed Tuner
+                PowerCard(title = "TV Fluency & Animation Speed") {
+                    val scales = animScales
+                    val activePreset = scales?.matchingPreset()
+                    Text(
+                        "Make menus and app transitions feel snappier. Changes apply instantly and are 100% reversible.",
+                        color = c.textSecondary,
                         style = CytTheme.type.bodyMedium,
                     )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = CytTheme.shapes.small,
-                textStyle = CytTheme.type.bodyLarge,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = c.textPrimary,
-                    unfocusedTextColor = c.textPrimary,
-                    focusedContainerColor = c.surface1,
-                    unfocusedContainerColor = c.surface1,
-                    focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.outlineStrong,
-                    cursorColor = c.accent,
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { sendTypedText(pressEnter = true) }),
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton(
-                    text = "Send Text",
-                    onClick = { sendTypedText(pressEnter = false) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy && keyboardText.isNotBlank(),
-                )
-                PrimaryButton(
-                    text = "Send + Enter",
-                    onClick = { sendTypedText(pressEnter = true) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy && keyboardText.isNotBlank(),
-                    guardObscured = false,
-                )
-            }
-        }
-
-        Gap(16.dp)
-
-        // 4. 1-Tap APK Sideloader
-        PowerCard(title = "1-Tap APK Sideloader") {
-            Text(
-                "Pick any .apk file on your phone and stream-install it straight to your TV over Wi-Fi.",
-                color = c.textSecondary,
-                style = CytTheme.type.bodyMedium,
-            )
-            if (sideloadingName != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Installing $sideloadingName (${(sideloadProgress * 100).toInt()}%)",
-                    color = c.accent,
-                    style = CytTheme.type.labelMedium,
-                )
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { sideloadProgress },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = c.accent,
-                    trackColor = c.outline,
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            PrimaryButton(
-                text = "Choose APK & Install on TV",
-                onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
-                enabled = !busy,
-                guardObscured = false,
-            )
-        }
-
-        Gap(16.dp)
-
-        // 5. Maintenance, Post-Update Drift Check & Safe Reboot
-        PowerCard(title = "Quick Maintenance") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassActionPill(
-                        label = "Boost RAM & Cache",
-                        tint = c.onSuccessContainer,
-                        fill = c.successContainer,
-                        borderColor = c.success.copy(alpha = 0.45f),
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        onClick = { boostRam() },
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (scales != null) {
+                            "Current scales · Window ${scales.window}x · Transition ${scales.transition}x · Animator ${scales.animator}x"
+                        } else {
+                            "Current scales · Reading..."
+                        },
+                        color = c.textTertiary,
+                        style = CytTheme.type.bodySmall,
                     )
-                    GlassActionPill(
-                        label = "Safe Reboot",
-                        tint = c.onDangerContainer,
-                        fill = c.dangerContainer,
-                        borderColor = c.danger.copy(alpha = 0.45f),
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        onClick = { confirmReboot = true },
-                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AnimationPreset.entries.forEach { preset ->
+                            val selected = activePreset == preset
+                            val shape = CytTheme.shapes.small
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(shape)
+                                    .glass(shape, if (selected) CytTheme.highlight else CytTheme.glass)
+                                    .clickable(enabled = !busy, role = Role.Button) {
+                                        applyAnimationPreset(preset)
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    preset.label,
+                                    color = if (selected) c.accent else c.textPrimary,
+                                    style = CytTheme.type.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    preset.scaleLabel,
+                                    color = if (selected) c.textPrimary else c.textTertiary,
+                                    style = CytTheme.type.bodySmall,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
 
-                SecondaryButton(
-                    text = "Post-Update Drift Check",
-                    onClick = { runDriftCheck() },
-                    enabled = !busy,
-                )
+                Gap(16.dp)
 
-                driftReport?.let { report ->
-                    Column(
+                // 1-Tap Live TV Screenshot
+                PowerCard(title = "Live TV Screenshot") {
+                    Text(
+                        "Capture what is currently on your TV screen and save it straight to your phone's Photos.",
+                        color = c.textSecondary,
+                        style = CytTheme.type.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    val bmp = screenshotBitmap
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
                             .clip(CytTheme.shapes.small)
                             .background(c.surface1)
-                            .border(1.dp, c.outline, CytTheme.shapes.small)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .border(1.dp, c.outlineStrong, CytTheme.shapes.small),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            "Disabled: ${report.disabledCount} apps · Enabled: ${report.enabledCount} apps",
-                            color = c.textPrimary,
-                            style = CytTheme.type.labelMedium,
-                        )
-                        if (report.reEnabledBloat.isEmpty()) {
-                            Text(
-                                "No common stock launcher or bloat packages re-enabled.",
-                                color = c.success,
-                                style = CytTheme.type.bodySmall,
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "Live TV screenshot",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
                             )
                         } else {
                             Text(
-                                "Active stock packages (${report.reEnabledBloat.size}): ${report.reEnabledBloat.joinToString(", ")}",
-                                color = c.warning,
+                                "16:9 Live Preview · Tap Capture below",
+                                color = c.textTertiary,
                                 style = CytTheme.type.bodySmall,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton(
+                            text = if (bmp == null) "Capture TV Screen" else "Recapture",
+                            onClick = { captureScreenshot() },
+                            modifier = Modifier.weight(1f),
+                            enabled = !busy,
+                            guardObscured = false,
+                        )
+                        if (screenshotBytes != null) {
+                            SecondaryButton(
+                                text = "Save to Photos",
+                                onClick = { saveCapturedScreenshot() },
+                                modifier = Modifier.weight(1f),
+                                enabled = !busy,
                             )
                         }
                     }
                 }
             }
+
+            PowerTab.APPS -> {
+                PowerCard(title = "Installed TV Apps") {
+                    val apps = userApps
+                    val query = appSearchQuery.trim().lowercase()
+                    val filtered = remember(apps, query) {
+                        if (apps == null) emptyList()
+                        else if (query.isEmpty()) apps
+                        else apps.filter { pkg ->
+                            pkg.lowercase().contains(query) ||
+                                friendlyAppLabel(pkg).lowercase().contains(query)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (apps == null) "Tap Refresh to load user apps"
+                            else "${filtered.size} of ${apps.size} user-installed app(s)",
+                            color = c.textSecondary,
+                            style = CytTheme.type.bodySmall,
+                        )
+                        Text(
+                            "↻ Refresh",
+                            color = if (busy) c.textTertiary else c.accent,
+                            style = CytTheme.type.labelMedium,
+                            modifier = Modifier
+                                .clickable(enabled = !busy, role = Role.Button) { loadUserApps() }
+                                .padding(vertical = 4.dp, horizontal = 6.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = appSearchQuery,
+                        onValueChange = { appSearchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Search installed packages...",
+                                color = c.textTertiary,
+                                style = CytTheme.type.bodyMedium,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CytTheme.shapes.small,
+                        textStyle = CytTheme.type.bodyLarge,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = c.textPrimary,
+                            unfocusedTextColor = c.textPrimary,
+                            focusedContainerColor = c.surface1,
+                            unfocusedContainerColor = c.surface1,
+                            focusedBorderColor = c.accent,
+                            unfocusedBorderColor = c.outlineStrong,
+                            cursorColor = c.accent,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    when {
+                        apps == null -> {
+                            SecondaryButton(
+                                text = "Load Installed Apps",
+                                onClick = { loadUserApps() },
+                                enabled = !busy,
+                            )
+                        }
+                        filtered.isEmpty() -> {
+                            Text(
+                                if (apps.isEmpty()) "No third-party apps found on $tvTitle."
+                                else "No apps match \"$appSearchQuery\".",
+                                color = c.textTertiary,
+                                style = CytTheme.type.bodyMedium,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
+                        else -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                filtered.forEach { pkg ->
+                                    InstalledAppRow(
+                                        pkg = pkg,
+                                        enabled = !busy,
+                                        onOpen = { openApp(pkg) },
+                                        onStop = { stopApp(pkg) },
+                                        onUninstall = {
+                                            tapHaptic()
+                                            confirmUninstallPkg = pkg
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            PowerTab.SIDELOAD -> {
+                // 1-Tap APK Sideloader
+                PowerCard(title = "1-Tap APK Sideloader") {
+                    Text(
+                        "Pick any .apk file on your phone and stream-install it straight to your TV over Wi-Fi. Temporary files are cleaned automatically.",
+                        color = c.textSecondary,
+                        style = CytTheme.type.bodyMedium,
+                    )
+                    if (sideloadingName != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Installing $sideloadingName (${(sideloadProgress * 100).toInt()}%)",
+                            color = c.accent,
+                            style = CytTheme.type.labelMedium,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { sideloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = c.accent,
+                            trackColor = c.outline,
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    PrimaryButton(
+                        text = "Choose APK & Install on TV",
+                        onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                        enabled = !busy,
+                        guardObscured = false,
+                    )
+                }
+            }
         }
 
         Gap(24.dp)
+    }
+}
+
+@Composable
+private fun PowerTabBar(
+    selected: PowerTab,
+    onSelect: (PowerTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = CytTheme.colors
+    val track = CytTheme.shapes.pill
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(c.surface1, track)
+            .border(1.dp, c.outline, track)
+            .padding(4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PowerTab.entries.forEach { tab ->
+            val isSelected = tab == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 42.dp)
+                    .clip(track)
+                    .then(if (isSelected) Modifier.glass(track, CytTheme.highlight) else Modifier)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(tab) },
+                    )
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tab.label,
+                    color = if (isSelected) c.primary else c.textSecondary,
+                    style = CytTheme.type.labelMedium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstalledAppRow(
+    pkg: String,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    onStop: () -> Unit,
+    onUninstall: () -> Unit,
+) {
+    val c = CytTheme.colors
+    val shape = CytTheme.shapes.row
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.surface1, shape)
+            .border(1.dp, c.outline, shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                friendlyAppLabel(pkg),
+                color = c.textPrimary,
+                style = CytTheme.type.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                pkg,
+                color = c.textTertiary,
+                style = CytTheme.type.mono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CompactAppPill(
+                label = "Open",
+                tint = c.accent,
+                fill = c.surface2,
+                borderColor = c.accent.copy(alpha = 0.45f),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                onClick = onOpen,
+            )
+            CompactAppPill(
+                label = "Stop",
+                tint = c.onWarningContainer,
+                fill = c.warningContainer,
+                borderColor = c.warning.copy(alpha = 0.45f),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                onClick = onStop,
+            )
+            CompactAppPill(
+                label = "Uninstall",
+                tint = c.onDangerContainer,
+                fill = c.dangerContainer,
+                borderColor = c.danger.copy(alpha = 0.45f),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                onClick = onUninstall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactAppPill(
+    label: String,
+    tint: Color,
+    fill: Color,
+    borderColor: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = CytTheme.colors
+    val shape = CytTheme.shapes.pill
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(if (enabled) fill else c.surface3, shape)
+            .border(1.dp, if (enabled) borderColor else c.outline, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (enabled) tint else c.textTertiary,
+            style = CytTheme.type.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
