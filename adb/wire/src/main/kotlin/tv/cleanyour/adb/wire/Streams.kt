@@ -24,6 +24,7 @@ package tv.cleanyour.adb.wire
 import tv.cleanyour.core.model.AdbError
 import tv.cleanyour.core.model.AdbException
 import java.io.ByteArrayOutputStream
+import java.security.SecureRandom
 
 // Reads exact byte counts from an AdbStream whose WRTE frames do not line up with the protocol
 // packets inside them (shell v2 and sync both run over a byte stream).
@@ -130,6 +131,46 @@ object ShellV2 {
             }
             else -> throw protocolError("shell packet id $id")
         }
+    }
+}
+
+// v0.8.0: shell v1 fallback helpers for legacy devices without shell_v2 (e.g. Fire OS 5 / Android 5.1 SDK 22).
+// Android 5.1 mksh always has built-in `echo` (unlike `printf`, which can be missing in minimal /system/bin).
+// Spaces inside `( $command )` prevent a command starting with `(` from being parsed as `((` arithmetic in mksh.
+object ShellV1 {
+    private val rng = SecureRandom()
+    private val NONCE_RE = Regex("^[0-9a-f]{8,32}$")
+
+    data class ParsedOutput(val stdout: String, val exitCode: Int)
+
+    fun newNonce(): String {
+        val bytes = ByteArray(4)
+        rng.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun wrapCommand(command: String, nonce: String): String {
+        require(NONCE_RE.matches(nonce)) { "invalid shell v1 sentinel nonce" }
+        return "( $command ); rc=\$?; echo \"\"; echo \"__CYT_RC_${nonce}_\${rc}__\""
+    }
+
+    fun normalizePty(text: String): String = text.replace("\r\n", "\n")
+
+    fun parseOutput(rawText: String, nonce: String): ParsedOutput? {
+        if (!NONCE_RE.matches(nonce)) return null
+        val normalized = normalizePty(rawText)
+        val pattern = Regex("\\n__CYT_RC_${Regex.escape(nonce)}_(\\d+)__\\n?$")
+        val match = pattern.find(normalized) ?: return null
+        val code = match.groupValues[1].toIntOrNull() ?: return null
+        return ParsedOutput(normalized.substring(0, match.range.first), code)
+    }
+
+    fun parseExitCodeFromTail(rawTail: String, nonce: String): Int? {
+        if (!NONCE_RE.matches(nonce)) return null
+        val normalized = normalizePty(rawTail)
+        val pattern = Regex("(?:^|\\n)__CYT_RC_${Regex.escape(nonce)}_(\\d+)__\\n?$")
+        val match = pattern.find(normalized) ?: return null
+        return match.groupValues[1].toIntOrNull()
     }
 }
 

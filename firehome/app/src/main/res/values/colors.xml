@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_top">#050712</color>
+    <color name="bg_bottom">#0D1226</color>
+    <color name="dock_fill">#33101628</color>
+    <color name="dock_border">#26FFFFFF</color>
+    <color name="pill_fill">#2B141B30</color>
+    <color name="pill_border">#28FFFFFF</color>
+    <color name="tile_fill">#38141B2E</color>
+    <color name="tile_border">#1EFFFFFF</color>
+    <color name="tile_focus_border">#D9FFFFFF</color>
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#B3FFFFFF</color>
+    <color name="text_muted">#73FFFFFF</color>
+    <color name="wifi_connected">#34D399</color>
+    <color name="wifi_disconnected">#F87171</color>
+    <color name="accent_default">#3B82F6</color>
+    <color name="accent_fire_home">#F59E0B</color>
+</resources>

@@ -120,7 +120,8 @@ class AdbSessionManager(
             return@withLock failed(expected, HandshakeFailure.typed(e).error)
         }
         try {
-            if ("shell_v2" !in conn.features) { conn.close(); return@withLock failed(expected, AdbError.Transport.NoShellV2) }
+            // v0.8.0: allow devices without shell_v2 (e.g. Fire OS 5 / SDK 22) via safe shell v1 fallback.
+            if ("shell_v2" !in conn.features) log("session: peer lacks shell_v2; using shell v1 fallback")
             val identity = Identity.read(conn, clock)
             if (expected != null && identity.tvId != expected) {
                 conn.close()

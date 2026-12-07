@@ -7,6 +7,7 @@ import tv.cleanyour.adb.wire.AdbStream
 import tv.cleanyour.adb.wire.AdbStreamReader
 import tv.cleanyour.adb.wire.SIGNER_FAILED
 import tv.cleanyour.adb.wire.ShellPacket
+import tv.cleanyour.adb.wire.ShellV1
 import tv.cleanyour.adb.wire.ShellV2
 import tv.cleanyour.adb.wire.protocolError
 import tv.cleanyour.core.model.AdbError
@@ -68,6 +69,11 @@ internal object SessionLines {
     val BOOT_ID = ShellLine("cat /proc/sys/kernel/random/boot_id")
     val PM_PATH_ANDROID = ShellLine("pm path android")
     val REBOOT = ShellLine("reboot")
+
+    // v0.8.0: SDK < 24 install fallback (push + pm install -r + cleanup).
+    const val LEGACY_INSTALL_TMP = "/data/local/tmp/cyt_install.apk"
+    val PM_INSTALL_TMP = ShellLine("pm install -r $LEGACY_INSTALL_TMP")
+    val RM_INSTALL_TMP = ShellLine("rm -f $LEGACY_INSTALL_TMP")
 
     // RemotePath admits [A-Za-z0-9._-] segments under a fixed root, so the quoted path is inert.
     fun sha256sum(path: RemotePath): ShellLine = ShellLine("sha256sum '${path.absolute}'")
@@ -250,9 +256,13 @@ internal suspend fun <T> bounded(ms: Long, phase: String, block: suspend () -> T
 // by the call's idle window, and a TV that does not answer is a timeout like any other.
 internal suspend fun AdbConnection.openBounded(service: AdbService, ms: Long): AdbStream = bounded(ms, "open") { openStream(service) }
 
-// shell v2 over one stream with the ExecSpec's two clocks and two caps (ARCHITECTURE 3.3, 3.7).
+// shell v2 over one stream with the ExecSpec's two clocks and two caps (ARCHITECTURE 3.3, 3.7);
+// falls back to shell v1 with a per-call random exit sentinel when the peer lacks shell_v2.
 internal object Exec {
+    private const val V1_SENTINEL_HEADROOM = 128
+
     suspend fun run(conn: AdbConnection, line: ShellLine, spec: ExecSpec, clock: Clock): ExecResult {
+        if ("shell_v2" !in conn.features) return runV1(conn, line, spec, clock)
         val start = clock.monotonicMs()
         val stream = conn.openBounded(AdbService.ShellV2(line), minOf(spec.idleTimeoutMs, spec.timeoutMs))
         try {
@@ -270,6 +280,57 @@ internal object Exec {
                 }
                 @Suppress("UNREACHABLE_CODE")
                 throw IllegalStateException()
+            }
+        } finally {
+            stream.close()
+        }
+    }
+
+    private suspend fun runV1(conn: AdbConnection, line: ShellLine, spec: ExecSpec, clock: Clock): ExecResult {
+        val start = clock.monotonicMs()
+        val nonce = ShellV1.newNonce()
+        val stream = conn.openBounded(AdbService.ShellV1(line, nonce), minOf(spec.idleTimeoutMs, spec.timeoutMs))
+        try {
+            return bounded(spec.timeoutMs, "exec-total") {
+                val reader = AdbStreamReader(stream)
+                val capWithHeadroom = if (spec.stdoutCap <= Int.MAX_VALUE - V1_SENTINEL_HEADROOM) {
+                    spec.stdoutCap + V1_SENTINEL_HEADROOM
+                } else {
+                    Int.MAX_VALUE
+                }
+                val out = CappedBuffer(capWithHeadroom)
+                val tail = ByteArray(V1_SENTINEL_HEADROOM)
+                var tailLen = 0
+                while (true) {
+                    val chunk = bounded(spec.idleTimeoutMs, "exec-idle") { reader.readChunk(4096) } ?: break
+                    out.append(chunk)
+                    if (chunk.size >= tail.size) {
+                        System.arraycopy(chunk, chunk.size - tail.size, tail, 0, tail.size)
+                        tailLen = tail.size
+                    } else {
+                        val keep = minOf(tailLen, tail.size - chunk.size)
+                        if (keep > 0) System.arraycopy(tail, tailLen - keep, tail, 0, keep)
+                        System.arraycopy(chunk, 0, tail, keep, chunk.size)
+                        tailLen = keep + chunk.size
+                    }
+                }
+                val parsed = if (!out.truncated) {
+                    ShellV1.parseOutput(out.text(), nonce)
+                } else {
+                    val code = ShellV1.parseExitCodeFromTail(String(tail, 0, tailLen, Charsets.UTF_8), nonce)
+                    if (code != null) ShellV1.ParsedOutput(ShellV1.normalizePty(out.text()), code) else null
+                }
+                if (parsed == null) {
+                    throw if (conn.isClosed) AdbException(AdbError.Transport.Closed) else protocolError("the shell ended without an exit code")
+                }
+                val finalBytes = parsed.stdout.toByteArray(Charsets.UTF_8)
+                val truncated = out.truncated || finalBytes.size > spec.stdoutCap
+                val stdout = if (finalBytes.size > spec.stdoutCap) {
+                    String(finalBytes, 0, spec.stdoutCap, Charsets.UTF_8)
+                } else {
+                    parsed.stdout
+                }
+                ExecResult(parsed.exitCode, stdout, "", truncated, clock.monotonicMs() - start)
             }
         } finally {
             stream.close()

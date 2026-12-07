@@ -220,7 +220,7 @@ class AdbTvSession internal constructor(
             throw HandshakeFailure.typed(e)
         }
         try {
-            if ("shell_v2" !in conn.features) throw AdbException(AdbError.Transport.NoShellV2)
+            // v0.8.0: allow reconnects on peers lacking shell_v2 (e.g. Fire OS 5 / SDK 22).
             val found = Identity.read(conn, clock)
             if (found.tvId != identity.tvId) throw AdbException(AdbError.Policy.WrongTv(identity.tvId, found.tvId))
             conn
@@ -292,6 +292,10 @@ class AdbTvSession internal constructor(
     }
 
     private suspend fun streamLines(conn: AdbConnection, line: ShellLine, spec: ExecSpec, out: FlowCollector<String>) {
+        if ("shell_v2" !in conn.features) {
+            streamLinesV1(conn, line, spec, out)
+            return
+        }
         val stream = conn.openBounded(AdbService.ShellV2(line), minOf(spec.idleTimeoutMs, spec.timeoutMs))   // issue #616
         try {
             bounded(spec.timeoutMs, "exec-total") {
@@ -332,6 +336,46 @@ class AdbTvSession internal constructor(
                 }
                 @Suppress("UNREACHABLE_CODE")
                 throw IllegalStateException()
+            }
+        } finally {
+            stream.close()
+        }
+    }
+
+    // v0.8.0: shell v1 streaming line reader for devices without shell_v2 (e.g. Fire OS 5 / SDK 22).
+    private suspend fun streamLinesV1(conn: AdbConnection, line: ShellLine, spec: ExecSpec, out: FlowCollector<String>) {
+        val stream = conn.openBounded(AdbService.ShellV1(line), minOf(spec.idleTimeoutMs, spec.timeoutMs))
+        try {
+            bounded(spec.timeoutMs, "exec-total") {
+                val reader = AdbStreamReader(stream)
+                var pending = java.io.ByteArrayOutputStream()
+                var pendingTruncated = false
+                var total = 0L
+                suspend fun flushLine() {
+                    val bytes = pending.toByteArray()
+                    pending = java.io.ByteArrayOutputStream()
+                    pendingTruncated = false
+                    out.emit(String(bytes, Charsets.UTF_8).trimEnd('\r'))
+                }
+                while (true) {
+                    val chunk = bounded(spec.idleTimeoutMs, "exec-idle") { reader.readChunk(4096) }
+                    if (chunk == null) {
+                        if (conn.isClosed) throw AdbException(AdbError.Transport.Closed)
+                        if (pending.size() > 0) flushLine()
+                        return@bounded
+                    }
+                    total += chunk.size
+                    if (total > spec.stdoutCap) throw protocolError("output exceeds the cap of ${spec.stdoutCap} bytes")
+                    var start = 0
+                    for (i in chunk.indices) {
+                        if (chunk[i] == '\n'.code.toByte()) {
+                            appendCapped(pending, chunk, start, i - start, pendingTruncated).let { pendingTruncated = it }
+                            flushLine()
+                            start = i + 1
+                        }
+                    }
+                    if (start < chunk.size) pendingTruncated = appendCapped(pending, chunk, start, chunk.size - start, pendingTruncated)
+                }
             }
         } finally {
             stream.close()
@@ -422,6 +466,9 @@ class AdbTvSession internal constructor(
     override suspend fun installStream(apk: BlobRef, size: Long, onProgress: (Long) -> Unit): InstallOutcome {
         val file = blobFile(apk, size)
         return call(RetryClass.NEVER) { conn ->
+            if (identity.sdk in 1..23 || "cmd" !in conn.features) {
+                return@call installViaPushAndPmLocked(conn, apk, file, size, onProgress)
+            }
             val stream = conn.openBounded(AdbService.ExecInstall(size), SessionConfig.INSTALL_IDLE_MS)   // issue #616
             val hasher = Hasher()
             val total = SessionConfig.INSTALL_BASE_MS + size * 1000 / SessionConfig.INSTALL_BYTES_PER_SECOND
@@ -450,6 +497,72 @@ class AdbTvSession internal constructor(
                 }
             } finally {
                 stream.close()
+            }
+        }
+    }
+
+    // v0.8.0: SDK < 24 (e.g. Fire OS 5 / Android 5.1) lacks `cmd package install`; push the APK to
+    // /data/local/tmp/cyt_install.apk, run `pm install -r`, check for Success, and always clean up.
+    private suspend fun installViaPushAndPmLocked(
+        conn: AdbConnection,
+        apk: BlobRef,
+        file: File,
+        size: Long,
+        onProgress: (Long) -> Unit,
+    ): InstallOutcome {
+        if (size > SessionConfig.MAX_PUSH_BYTES) throw protocolError("push larger than 200 MiB")
+        val total = SessionConfig.INSTALL_BASE_MS + size * 1000 / SessionConfig.INSTALL_BYTES_PER_SECOND
+        try {
+            val stream = conn.openBounded(AdbService.Sync, SessionConfig.PUSH_IDLE_MS)
+            val sync = SyncClient(stream, SessionConfig.PUSH_IDLE_MS, "install")
+            val hasher = Hasher()
+            try {
+                bounded(SessionConfig.PUSH_TOTAL_MS, "install") {
+                    file.inputStream().use { input ->
+                        val buf = ByteArray(SessionConfig.FILE_CHUNK_BYTES)
+                        try {
+                            sync.send(
+                                SessionLines.LEGACY_INSTALL_TMP,
+                                SessionConfig.PUSH_MODE,
+                                (clock.nowMs() / 1000).toInt(),
+                                chunks = { readChunk(input, buf)?.also { hasher.digest.update(it) } },
+                                onProgress = { onProgress(it) },
+                            )
+                        } catch (e: SyncFailedException) {
+                            throw AdbException(AdbError.NonZeroExit(1, e.reason.take(512)))
+                        }
+                    }
+                }
+                sync.quit()
+            } finally {
+                stream.close()
+            }
+            if (hasher.hex() != apk.sha256.hex) throw protocolError("the APK on the phone does not match its hash")
+            val result = Exec.run(
+                conn,
+                SessionLines.PM_INSTALL_TMP,
+                ExecSpec(timeoutMs = total, idleTimeoutMs = SessionConfig.INSTALL_IDLE_MS),
+                clock,
+            )
+            // On Android 5.1, `pm install -r` prints "\tpkg: /data/local/tmp/cyt_install.apk\nSuccess".
+            if (result.stdout.lineSequence().any { it.trim().startsWith("Success") }) {
+                return InstallOutcome.Installed
+            }
+            return parseInstallOutput(result.stdout.ifBlank { result.stderr })
+        } finally {
+            try {
+                if (!conn.isClosed) {
+                    Exec.run(
+                        conn,
+                        SessionLines.RM_INSTALL_TMP,
+                        ExecSpec(timeoutMs = SessionConfig.IDENTITY_TIMEOUT_MS, idleTimeoutMs = SessionConfig.IDENTITY_IDLE_MS),
+                        clock,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort cleanup of temp APK; do not mask install outcome or failure.
             }
         }
     }

@@ -61,6 +61,40 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Build & bundle FireGlass Home APK (API 22 v1+v2 signed)
+        env:
+          LAUNCHER_KEYSTORE_B64: ${{ secrets.LAUNCHER_KEYSTORE_B64 }}
+          LAUNCHER_KEYSTORE_PASS: ${{ secrets.LAUNCHER_KEYSTORE_PASS }}
+          APP_KEYSTORE_B64: ${{ secrets.APP_KEYSTORE_B64 }}
+          APP_KEYSTORE_PASS: ${{ secrets.APP_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          cp -R firehome "$WORK/firehome"
+          cp third_party/cleanyourtv/launcher/gradlew "$WORK/firehome/gradlew"
+          mkdir -p "$WORK/firehome/gradle/wrapper"
+          cp third_party/cleanyourtv/launcher/gradle/wrapper/gradle-wrapper.jar "$WORK/firehome/gradle/wrapper/gradle-wrapper.jar"
+          echo "sdk.dir=$ANDROID_HOME" > "$WORK/firehome/local.properties"
+          chmod +x "$WORK/firehome/gradlew"
+          (cd "$WORK/firehome" && ./gradlew assembleRelease --no-daemon --no-build-cache --console=plain)
+          UNSIGNED=$(ls "$WORK/firehome/app/build/outputs/apk/release/"*.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -1)
+          if [ -n "${LAUNCHER_KEYSTORE_B64:-}" ] && [ -n "${LAUNCHER_KEYSTORE_PASS:-}" ]; then
+            echo "$LAUNCHER_KEYSTORE_B64" | base64 -d > "$WORK/fg.p12"
+            KS_PASS="$LAUNCHER_KEYSTORE_PASS"
+          elif [ -n "${APP_KEYSTORE_B64:-}" ] && [ -n "${APP_KEYSTORE_PASS:-}" ]; then
+            echo "$APP_KEYSTORE_B64" | base64 -d > "$WORK/fg.p12"
+            KS_PASS="$APP_KEYSTORE_PASS"
+          else
+            KS_PASS="fireglass-temp-pass"
+            keytool -genkeypair -v -keystore "$WORK/fg.p12" -storetype PKCS12               -storepass "$KS_PASS" -alias fireglass -keyalg RSA -keysize 2048 -validity 10000               -dname "CN=FireGlass Home, O=my-tv-cleaner"
+          fi
+          "$BT/zipalign" -f -p 4 "$UNSIGNED" "$WORK/aligned.apk"
+          mkdir -p android/platform/src/main/assets/bundled
+          "$BT/apksigner" sign --ks "$WORK/fg.p12" --ks-type PKCS12 --ks-pass "pass:$KS_PASS"             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false             --out android/platform/src/main/assets/bundled/fireglass-home.apk "$WORK/aligned.apk"
+          ls -lh android/platform/src/main/assets/bundled/fireglass-home.apk
+
       - name: Build & sign public release APK
         env:
           APP_KEYSTORE_B64: ${{ secrets.APP_KEYSTORE_B64 }}

@@ -152,6 +152,14 @@ internal class ConnectionCore private constructor(
             if ("shell_v2" !in features) throw AdbException(AdbError.Transport.NoShellV2)
             "shell,v2,raw:" + service.line.text
         }
+        is AdbService.ShellV1 -> {
+            val cmd = if (service.sentinelNonce != null) {
+                ShellV1.wrapCommand(service.line.text, service.sentinelNonce)
+            } else {
+                service.line.text
+            }
+            "shell:$cmd"
+        }
         AdbService.Sync -> "sync:"
         is AdbService.ExecInstall -> {
             if ("cmd" !in features) throw protocolError("the TV has no cmd service for a streamed install")
@@ -161,11 +169,12 @@ internal class ConnectionCore private constructor(
             // TV but not installed for user 0 without installing it for user 0 again.
             "exec:cmd package install --user 0 -S ${service.size}"
         }
-        AdbService.Ping -> "exec:echo"
+        AdbService.Ping -> if ("shell_v2" in features) "exec:echo" else "shell:echo"
     }
 
     private fun describe(service: AdbService): String = when (service) {
         is AdbService.ShellV2 -> "a shell"
+        is AdbService.ShellV1 -> "a shell"
         AdbService.Sync -> "sync"
         is AdbService.ExecInstall -> "a streamed install"
         AdbService.Ping -> "the keepalive"

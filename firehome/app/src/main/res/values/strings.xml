@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FireGlass Home</string>
+    <string name="greeting_morning">GOOD MORNING</string>
+    <string name="greeting_afternoon">GOOD AFTERNOON</string>
+    <string name="greeting_evening">GOOD EVENING</string>
+    <string name="pill_wifi">Wi-Fi</string>
+    <string name="pill_settings">Settings</string>
+    <string name="section_all_apps">ALL APPS</string>
+    <string name="dock_hint">Hold OK or Menu to pin or hide</string>
+    <string name="tile_fire_tv_home">Fire TV Home</string>
+    <string name="tile_settings">Settings</string>
+    <string name="tile_appstore">Amazon Appstore</string>
+    <string name="action_pin">Pin to Dock</string>
+    <string name="action_unpin">Unpin from Dock</string>
+    <string name="action_hide">Hide App</string>
+    <string name="action_show_hidden">Restore Hidden Apps</string>
+    <string name="action_app_info">App Info</string>
+    <string name="toast_dock_full">Dock holds up to 6 apps. Unpin one first.</string>
+    <string name="toast_launch_failed">Unable to open app</string>
+</resources>

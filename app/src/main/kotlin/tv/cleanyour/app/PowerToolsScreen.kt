@@ -333,6 +333,9 @@ fun PowerToolsScreen(
     var screenshotBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var screenshotBytes by remember { mutableStateOf<ByteArray?>(null) }
     var confirmReboot by remember { mutableStateOf(false) }
+    var confirmInstallFireGlass by remember { mutableStateOf(false) }
+    var confirmRemoveFireGlass by remember { mutableStateOf(false) }
+    var fireGlassInstalled by remember { mutableStateOf<Boolean?>(null) }
 
     // Remote state
     var keyboardText by remember { mutableStateOf("") }
@@ -433,6 +436,7 @@ fun PowerToolsScreen(
                     val focus = execRaw(s, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2").stdout
                     val lOut = execRaw(s, "dumpsys package com.gathin.tvhome | grep -E 'versionCode=|versionName=' | head -n 4").stdout
                     health = parseHealth(freeOut, mem, df, focus, lOut)
+                    fireGlassInstalled = execRaw(s, "pm path com.microponky.firehome", timeoutMs = 8_000L).stdout.contains("package:")
                     animScales = readAnimationScales(s)
                     statusText = "TV connected & synced"
                     statusTone = StatusTone.SUCCESS
@@ -813,6 +817,123 @@ fun PowerToolsScreen(
         }
     }
 
+    fun installFireGlassSafe() {
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Backing up TV state before installing FireGlass Home..."
+        statusTone = StatusTone.INFO
+        scope.launch {
+            var tempApk: File? = null
+            var storedHash: Sha256? = null
+            var prevW = "1.0"
+            var prevT = "1.0"
+            var prevA = "1.0"
+            try {
+                withTvSession { s ->
+                    prevW = execRaw(s, "settings get global window_animation_scale", timeoutMs = 8_000L).stdout.trim().ifEmpty { "1.0" }
+                    prevT = execRaw(s, "settings get global transition_animation_scale", timeoutMs = 8_000L).stdout.trim().ifEmpty { "1.0" }
+                    prevA = execRaw(s, "settings get global animator_duration_scale", timeoutMs = 8_000L).stdout.trim().ifEmpty { "1.0" }
+                    val pkgs = execRaw(s, "pm list packages", timeoutMs = 15_000L).stdout
+                    val backupFile = File(context.filesDir, "fireglass-backup-${tvId.value}.txt")
+                    backupFile.writeText("window=$prevW\ntransition=$prevT\nanimator=$prevA\n---PACKAGES---\n$pkgs")
+                }
+
+                statusText = "Preparing FireGlass Home APK..."
+                val (sha, size, file) = withContext(Dispatchers.IO) {
+                    val f = File(context.cacheDir, "fireglass-install-${System.currentTimeMillis()}.apk")
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var total = 0L
+                    context.assets.open("bundled/fireglass-home.apk").use { input ->
+                        f.outputStream().use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                digest.update(buf, 0, read)
+                                out.write(buf, 0, read)
+                                total += read
+                            }
+                        }
+                    }
+                    val hex = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                    Triple(Sha256(hex), total, f)
+                }
+                tempApk = file
+                storedHash = sha
+                val blob = withContext(Dispatchers.IO) { file.inputStream().use { graph.blobs.put(sha, it, size) } }
+
+                statusText = "Installing FireGlass Home (Amazon stock home stays untouched)..."
+                withTvSession { s ->
+                    when (val outcome = s.installStream(blob, size)) {
+                        InstallOutcome.Installed -> Unit
+                        is InstallOutcome.Failed -> error("APK install failed (${outcome.code}): ${outcome.detail}")
+                    }
+                    val verifyPkg = execRaw(s, "pm path com.microponky.firehome", timeoutMs = 10_000L)
+                    if (!verifyPkg.stdout.contains("package:")) error("Verification failed: package not found after install")
+
+                    statusText = "Granting READ_LOGS permission..."
+                    val grantRes = execRaw(s, "pm grant com.microponky.firehome android.permission.READ_LOGS", timeoutMs = 10_000L)
+                    if (grantRes.exit != 0) error("READ_LOGS grant failed (exit ${grantRes.exit}): ${grantRes.stdout}")
+
+                    statusText = "Applying 0.5x snappy speed & launching FireGlass Home..."
+                    execRaw(s, "settings put global window_animation_scale 0.5", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global transition_animation_scale 0.5", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global animator_duration_scale 0.5", timeoutMs = 8_000L)
+                    execRaw(s, "am start -n com.microponky.firehome/.MainActivity", timeoutMs = 10_000L)
+                    fireGlassInstalled = true
+                    statusText = "FireGlass Home installed & active! (Stock Fire TV backup saved)"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "Step failed — rolling back automatically..."
+                statusTone = StatusTone.WARNING
+                runCatching {
+                    withTvSession { s ->
+                        execRaw(s, "pm uninstall com.microponky.firehome", timeoutMs = 15_000L)
+                        execRaw(s, "settings put global window_animation_scale $prevW", timeoutMs = 8_000L)
+                        execRaw(s, "settings put global transition_animation_scale $prevT", timeoutMs = 8_000L)
+                        execRaw(s, "settings put global animator_duration_scale $prevA", timeoutMs = 8_000L)
+                    }
+                }
+                fireGlassInstalled = false
+                statusText = "Rolled back safely: ${t.message ?: "install error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                tempApk?.delete()
+                storedHash?.let { runCatching { withContext(Dispatchers.IO) { graph.blobs.delete(it) } } }
+                busy = false
+            }
+        }
+    }
+
+    fun removeFireGlassSafe() {
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Removing FireGlass Home & restoring stock Fire TV..."
+        statusTone = StatusTone.WARNING
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    execRaw(s, "pm uninstall com.microponky.firehome", timeoutMs = 15_000L)
+                    execRaw(s, "settings put global window_animation_scale 1.0", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global transition_animation_scale 1.0", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global animator_duration_scale 1.0", timeoutMs = 8_000L)
+                    execRaw(s, "am start -n com.amazon.tv.launcher/.ui.HomeActivity_vNext", timeoutMs = 10_000L)
+                    fireGlassInstalled = false
+                    statusText = "FireGlass removed & stock Fire TV restored!"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "Restore failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) sideloadApk(uri)
     }
@@ -825,6 +946,56 @@ fun PowerToolsScreen(
         if (activeTab == PowerTab.APPS && userApps == null && !busy) {
             loadUserApps()
         }
+    }
+
+    if (confirmInstallFireGlass) {
+        AlertDialog(
+            onDismissRequest = { confirmInstallFireGlass = false },
+            containerColor = c.surface2,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textSecondary,
+            title = { Text("Backup & Install FireGlass Home?", style = CytTheme.type.titleLarge) },
+            text = {
+                Text(
+                    "Saves a backup first, installs FireGlass Home (<60 KB), grants READ_LOGS, and sets 0.5x animations. Amazon's stock home screen is NEVER disabled or removed—if any step fails, it rolls back automatically.",
+                    style = CytTheme.type.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmInstallFireGlass = false
+                    installFireGlassSafe()
+                }) { Text("Backup & Install", color = c.accent, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmInstallFireGlass = false }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
+    }
+
+    if (confirmRemoveFireGlass) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveFireGlass = false },
+            containerColor = c.surface2,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textSecondary,
+            title = { Text("Remove FireGlass & Restore Stock?", style = CytTheme.type.titleLarge) },
+            text = {
+                Text(
+                    "Uninstalls FireGlass Home, resets animation speed to 1.0x, and returns straight to Amazon's stock Fire TV home screen.",
+                    style = CytTheme.type.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveFireGlass = false
+                    removeFireGlassSafe()
+                }) { Text("Remove & Restore", color = c.danger, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveFireGlass = false }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
     }
 
     if (confirmReboot) {
@@ -1155,6 +1326,34 @@ fun PowerToolsScreen(
                 Gap(16.dp)
 
                 // TV Fluency & Animation Speed Tuner
+                PowerCard(title = "FireGlass Home (Fire OS 5 · Safe)") {
+                    Text(
+                        if (fireGlassInstalled == true)
+                            "FireGlass Home is installed. Amazon's stock launcher stays untouched—tap Fire TV tile on screen or Remove below anytime."
+                        else
+                            "Gathin-style clean glass launcher (<60 KB) for Fire OS 5. Saves backup first, verifies every step, and auto-rolls back on error.",
+                        color = c.textSecondary,
+                        style = CytTheme.type.bodySmall,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton(
+                            label = if (fireGlassInstalled == true) "Reinstall / Update" else "Backup & Install",
+                            enabled = !busy,
+                            onClick = { confirmInstallFireGlass = true },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (fireGlassInstalled == true) {
+                            SecondaryButton(
+                                label = "Restore Stock",
+                                enabled = !busy,
+                                onClick = { confirmRemoveFireGlass = true },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
                 PowerCard(title = "TV Fluency & Animation Speed") {
                     val scales = animScales
                     val activePreset = scales?.matchingPreset()

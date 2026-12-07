@@ -23,9 +23,12 @@ interface TlsUpgrader { suspend fun upgrade(socket: AdbSocket, pin: Sha256?): Ad
 // R0: 3 no raw service string crosses the wire boundary; the connection spells each one
 sealed interface AdbService {
     data class ShellV2(val line: ShellLine) : AdbService       // "shell,v2,raw:" + line.text
+    // v0.8.0: shell v1 fallback for legacy devices lacking shell_v2 (e.g. Fire OS 5 / SDK 22).
+    // When sentinelNonce is non-null, ConnectionCore wraps the command with an exit-code sentinel.
+    data class ShellV1(val line: ShellLine, val sentinelNonce: String? = null) : AdbService
     data object Sync : AdbService                              // "sync:"
     data class ExecInstall(val size: Long) : AdbService        // "exec:cmd package install --user 0 -S <size>" (RFC-INSTALL-1)
-    data object Ping : AdbService }                            // "exec:echo", the keepalive
+    data object Ping : AdbService }                            // "exec:echo" (or "shell:echo" without shell_v2), the keepalive
 
 class AdbConnection private constructor(private val core: ConnectionCore) {   // sketch; W2 owns the shape inside :adb:wire
     // RFC-RECONNECT-1: `sendPublicKey` false stops the handshake with Auth.Denied where the TV does not take the
