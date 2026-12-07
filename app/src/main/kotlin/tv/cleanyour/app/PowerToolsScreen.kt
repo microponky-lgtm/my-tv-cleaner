@@ -822,7 +822,7 @@ fun PowerToolsScreen(
         tapHaptic()
         busy = true
         statusText = "Backing up TV state before installing FireGlass Home..."
-        statusTone = StatusTone.INFO
+        statusTone = StatusTone.ACTIVE
         scope.launch {
             var tempApk: File? = null
             var storedHash: Sha256? = null
@@ -915,11 +915,25 @@ fun PowerToolsScreen(
         statusTone = StatusTone.WARNING
         scope.launch {
             try {
+                val backupMap = runCatching {
+                    File(context.filesDir, "fireglass-backup-${tvId.value}.txt")
+                        .takeIf { it.exists() }
+                        ?.readLines()
+                        ?.takeWhile { !it.startsWith("---") }
+                        ?.mapNotNull { line ->
+                            val idx = line.indexOf('=')
+                            if (idx > 0) line.substring(0, idx) to line.substring(idx + 1).trim() else null
+                        }
+                        ?.toMap()
+                }.getOrNull().orEmpty()
+                val restoreW = backupMap["window"]?.takeIf { it.toFloatOrNull() != null } ?: "1.0"
+                val restoreT = backupMap["transition"]?.takeIf { it.toFloatOrNull() != null } ?: "1.0"
+                val restoreA = backupMap["animator"]?.takeIf { it.toFloatOrNull() != null } ?: "1.0"
                 withTvSession { s ->
                     execRaw(s, "pm uninstall com.microponky.firehome", timeoutMs = 15_000L)
-                    execRaw(s, "settings put global window_animation_scale 1.0", timeoutMs = 8_000L)
-                    execRaw(s, "settings put global transition_animation_scale 1.0", timeoutMs = 8_000L)
-                    execRaw(s, "settings put global animator_duration_scale 1.0", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global window_animation_scale $restoreW", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global transition_animation_scale $restoreT", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global animator_duration_scale $restoreA", timeoutMs = 8_000L)
                     execRaw(s, "am start -n com.amazon.tv.launcher/.ui.HomeActivity_vNext", timeoutMs = 10_000L)
                     fireGlassInstalled = false
                     statusText = "FireGlass removed & stock Fire TV restored!"
@@ -1338,14 +1352,14 @@ fun PowerToolsScreen(
                     Spacer(Modifier.height(12.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PrimaryButton(
-                            label = if (fireGlassInstalled == true) "Reinstall / Update" else "Backup & Install",
+                            text = if (fireGlassInstalled == true) "Reinstall / Update" else "Backup & Install",
                             enabled = !busy,
                             onClick = { confirmInstallFireGlass = true },
                             modifier = Modifier.weight(1f),
                         )
                         if (fireGlassInstalled == true) {
                             SecondaryButton(
-                                label = "Restore Stock",
+                                text = "Restore Stock",
                                 enabled = !busy,
                                 onClick = { confirmRemoveFireGlass = true },
                                 modifier = Modifier.weight(1f),
@@ -1353,6 +1367,8 @@ fun PowerToolsScreen(
                         }
                     }
                 }
+
+                Gap(16.dp)
 
                 PowerCard(title = "TV Fluency & Animation Speed") {
                     val scales = animScales
