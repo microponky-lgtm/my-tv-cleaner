@@ -11,15 +11,24 @@ import java.util.Set;
 
 /**
  * Minimal SharedPreferences persistence for pinned dock apps, hidden apps,
- * wallpaper theme selection, and HomeWatcherService pause state.
+ * 6 curated wallpaper themes, widget strip toggle, and HomeWatcherService pause state.
  */
 public final class PrefsStore {
 
     public static final int MAX_DOCK_APPS = 6;
 
-    public static final String THEME_TWILIGHT_LAKE = "twilight_lake";
-    public static final String THEME_AURORA_NIGHT = "aurora_night";
-    public static final String THEME_OBSIDIAN = "obsidian";
+    // 6 Curated Cinematic Wallpapers (v1.0.0)
+    public static final String THEME_MIDNIGHT_GLASS = "midnight_glass";
+    public static final String THEME_TWILIGHT_MIST = "twilight_mist";
+    public static final String THEME_AURORA_RIBBON = "aurora_ribbon";
+    public static final String THEME_EMBER_DUSK = "ember_dusk";
+    public static final String THEME_OCEAN_DEPTH = "ocean_depth";
+    public static final String THEME_PURE_OLED = "pure_oled";
+
+    // Legacy v0.9.0 theme IDs (normalized automatically)
+    private static final String LEGACY_TWILIGHT_LAKE = "twilight_lake";
+    private static final String LEGACY_AURORA_NIGHT = "aurora_night";
+    private static final String LEGACY_OBSIDIAN = "obsidian";
 
     private static final String PREFS_NAME = "fireglass_prefs";
     private static final String KEY_PINNED = "pinned_packages";
@@ -27,6 +36,7 @@ public final class PrefsStore {
     private static final String KEY_HIDDEN = "hidden_packages";
     private static final String KEY_HIDDEN_INIT = "hidden_initialized";
     private static final String KEY_WALLPAPER_THEME = "wallpaper_theme";
+    private static final String KEY_WIDGETS_ENABLED = "widgets_enabled";
     private static final String KEY_WATCHER_PAUSED = "watcher_paused";
 
     private PrefsStore() {
@@ -115,7 +125,7 @@ public final class PrefsStore {
     }
 
     public static String getWallpaperTheme(Context context) {
-        String stored = prefs(context).getString(KEY_WALLPAPER_THEME, THEME_TWILIGHT_LAKE);
+        String stored = prefs(context).getString(KEY_WALLPAPER_THEME, THEME_MIDNIGHT_GLASS);
         return normalizeTheme(stored);
     }
 
@@ -127,16 +137,38 @@ public final class PrefsStore {
 
     public static String normalizeTheme(String raw) {
         if (raw == null) {
-            return THEME_TWILIGHT_LAKE;
+            return THEME_MIDNIGHT_GLASS;
         }
         String t = raw.trim().toLowerCase(Locale.US);
-        if (THEME_AURORA_NIGHT.equals(t)) {
-            return THEME_AURORA_NIGHT;
+        if (THEME_MIDNIGHT_GLASS.equals(t) || LEGACY_OBSIDIAN.equals(t)) {
+            return THEME_MIDNIGHT_GLASS;
         }
-        if (THEME_OBSIDIAN.equals(t)) {
-            return THEME_OBSIDIAN;
+        if (THEME_TWILIGHT_MIST.equals(t) || LEGACY_TWILIGHT_LAKE.equals(t)) {
+            return THEME_TWILIGHT_MIST;
         }
-        return THEME_TWILIGHT_LAKE;
+        if (THEME_AURORA_RIBBON.equals(t) || LEGACY_AURORA_NIGHT.equals(t)) {
+            return THEME_AURORA_RIBBON;
+        }
+        if (THEME_EMBER_DUSK.equals(t)) {
+            return THEME_EMBER_DUSK;
+        }
+        if (THEME_OCEAN_DEPTH.equals(t)) {
+            return THEME_OCEAN_DEPTH;
+        }
+        if (THEME_PURE_OLED.equals(t)) {
+            return THEME_PURE_OLED;
+        }
+        return THEME_MIDNIGHT_GLASS;
+    }
+
+    public static boolean isWidgetsEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_WIDGETS_ENABLED, true);
+    }
+
+    public static void setWidgetsEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_WIDGETS_ENABLED, enabled)
+                .apply();
     }
 
     public static boolean isWatcherPaused(Context context) {

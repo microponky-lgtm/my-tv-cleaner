@@ -1,0 +1,32 @@
+My TV Cleaner v1.0.0 (versionCode 40) + FireGlass Home v1.0.0 (versionCode 3)
+==========================================================================
+
+1. Instant Home Return (Zero-Root, Zero-Brick 5-Second Delay Bypass)
+   - Fixed the 5-second Home return delay caused by Android 5.1 ActivityManagerService.stopAppSwitches().
+   - HomeWatcherService now launches via PendingIntent.getActivity(...).send() (with AlarmManager.setExact
+     fallback) to bypass the 5,000 ms lock (~50-150 ms return latency) without rooting or touching
+     com.amazon.tv.launcher.
+   - Dual-layer trigger: Layer 1 dynamic ACTION_CLOSE_SYSTEM_DIALOGS (reason="homekey") + Layer 2
+     unbuffered logcat -b events (am_focused_activity / am_resume_activity / am_new_intent), with
+     strict Settings/Hud whitelisting.
+
+2. Fire OS 5.2.9.5 Settings Fix
+   - Removed Settings.ACTION_SETTINGS (which triggered CTSDummySettingsHandler -> Fire TV Home).
+   - Probes verified exported Fire OS 5 Settings activities (MainSettingsActivity, SettingsActivity,
+     settings.v2 DeviceActivity, HudActivity, ApplicationsActivity) with 8s watcher pause.
+
+3. Full Visual & UX Revamp (60fps Mali-450 Fluency Preserved)
+   - Bottom-anchored 6-slot frosted dock in a full-viewport hero layout; removed "ALL APPS" header;
+     single-click DPAD_DOWN from dock -> Grid Row 1 + smooth scroll, single-click DPAD_UP -> Dock + top.
+   - Unclipped glass-morphing outer focus halo (zero setElevation lag, zero per-focus allocations) +
+     16dp rounded inner banners + full-bleed redesigned glass cards for Appstore/Settings/Fire TV/sideloaded apps.
+   - Canonical deduplication fixes duplicate Prime Video tiles.
+   - Custom frosted-glass TV Context Menu overlay (replacing stock Android AlertDialog) with live
+     Move Left / Move Right dock reordering and inline Wallpaper & Widgets sub-panel.
+   - 6 curated cinematic 960x540 cached wallpapers: Midnight Glass (default), Twilight Mist,
+     Aurora Ribbon, Ember Dusk, Ocean Depth, Pure OLED.
+   - Gathin-style live Widget Strip (Wi-Fi · Free RAM · Free Storage), toggleable from TV or phone.
+
+4. My TV Cleaner v1.0.0 Phone Companion
+   - 2x3 glass wallpaper picker (all 6 themes), Live Widget Strip toggle, and Pinned Dock Order
+     ◀ / ▶ reordering right from the Manage FireGlass Apps dialog.

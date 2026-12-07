@@ -27,7 +27,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -52,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -111,10 +115,18 @@ private enum class AnimationPreset(val label: String, val scaleLabel: String, va
     STOCK("Stock", "1.0x", "1.0"),
 }
 
-private enum class FireGlassWallpaper(val id: String, val label: String) {
-    TWILIGHT_LAKE("twilight_lake", "Twilight Lake"),
-    AURORA_NIGHT("aurora_night", "Aurora Night"),
-    OBSIDIAN("obsidian", "Obsidian"),
+private enum class FireGlassWallpaper(
+    val id: String,
+    val label: String,
+    val swatchPrimary: Color,
+    val swatchAccent: Color,
+) {
+    MIDNIGHT_GLASS("midnight_glass", "Midnight Glass", Color(0xFF0C1738), Color(0xFF38BDF8)),
+    TWILIGHT_MIST("twilight_mist", "Twilight Mist", Color(0xFF3B2E66), Color(0xFFB8747E)),
+    AURORA_RIBBON("aurora_ribbon", "Aurora Ribbon", Color(0xFF0B223C), Color(0xFF34D399)),
+    EMBER_DUSK("ember_dusk", "Ember Dusk", Color(0xFF331B26), Color(0xFFF59E0B)),
+    OCEAN_DEPTH("ocean_depth", "Ocean Depth", Color(0xFF063042), Color(0xFF22D3EE)),
+    PURE_OLED("pure_oled", "Pure OLED", Color(0xFF050814), Color(0xFF4F46E5)),
 }
 
 private data class TvHealthSnapshot(
@@ -293,6 +305,16 @@ private fun normalizeScaleValue(raw: String): String {
 }
 
 private fun friendlyAppLabel(pkg: String): String {
+    when (pkg) {
+        "com.amazon.avod", "com.amazon.avod.thirdpartyclient", "com.amazon.firebat" -> return "Prime Video"
+        "com.amazon.venezia" -> return "Amazon Appstore"
+        "com.amazon.cloud9" -> return "Silk Browser"
+        "com.netflix.ninja" -> return "Netflix"
+        "com.google.android.youtube.tv", "com.amazon.firetv.youtube" -> return "YouTube"
+        "in.startv.hotstar", "in.startv.hotstaronly" -> return "JioHotstar"
+        "com.sonyliv", "com.jiotv.sonyliv" -> return "SonyLIV"
+        "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv", "com.liskovsoft.smarttubetv.beta" -> return "SmartTube"
+    }
     val parts = pkg.split('.').filter { it.isNotBlank() }
     val raw = when {
         parts.isEmpty() -> pkg
@@ -364,7 +386,8 @@ fun PowerToolsScreen(
     var confirmInstallFireGlass by remember { mutableStateOf(false) }
     var confirmRemoveFireGlass by remember { mutableStateOf(false) }
     var fireGlassInstalled by remember { mutableStateOf<Boolean?>(null) }
-    var selectedWallpaper by remember { mutableStateOf(FireGlassWallpaper.TWILIGHT_LAKE) }
+    var selectedWallpaper by remember { mutableStateOf(FireGlassWallpaper.MIDNIGHT_GLASS) }
+    var fireGlassWidgetsEnabled by remember { mutableStateOf(true) }
     var showManageFireGlassApps by remember { mutableStateOf(false) }
     var fireGlassApps by remember { mutableStateOf<List<String>?>(null) }
     var fireGlassAppQuery by remember { mutableStateOf("") }
@@ -910,6 +933,10 @@ fun PowerToolsScreen(
                     val grantRes = execRaw(s, "pm grant com.microponky.firehome android.permission.READ_LOGS", timeoutMs = 10_000L)
                     if (grantRes.exit != 0) error("READ_LOGS grant failed (exit ${grantRes.exit}): ${grantRes.stdout}")
 
+                    runCatching {
+                        execRaw(s, "appops set com.microponky.firehome SYSTEM_ALERT_WINDOW allow", timeoutMs = 8_000L)
+                    }
+
                     statusText = "Applying 0x instant speed & launching FireGlass Home..."
                     execRaw(s, "settings put global window_animation_scale 0.0", timeoutMs = 8_000L)
                     execRaw(s, "settings put global transition_animation_scale 0.0", timeoutMs = 8_000L)
@@ -1026,6 +1053,36 @@ fun PowerToolsScreen(
             successMsg = "FireGlass wallpaper set to ${wallpaper.label}",
         ) {
             selectedWallpaper = wallpaper
+        }
+    }
+
+    fun toggleFireGlassWidgets() {
+        val next = !fireGlassWidgetsEnabled
+        sendFireGlassConfig(
+            extraKey = "widgets",
+            extraValue = if (next) "1" else "0",
+            progressMsg = if (next) "Enabling FireGlass live widget strip..." else "Hiding FireGlass live widget strip...",
+            successMsg = if (next) "Live widget strip enabled on FireGlass" else "Live widget strip disabled on FireGlass",
+        ) {
+            fireGlassWidgetsEnabled = next
+        }
+    }
+
+    fun moveFireGlassPinned(index: Int, delta: Int) {
+        val target = index + delta
+        if (busy || index !in fireGlassPinnedPkgs.indices || target !in fireGlassPinnedPkgs.indices) return
+        val nextPinned = fireGlassPinnedPkgs.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+        val payload = nextPinned.joinToString(",")
+        sendFireGlassConfig(
+            extraKey = "pinned",
+            extraValue = payload,
+            progressMsg = "Moving ${friendlyAppLabel(nextPinned[target])} to dock slot #${target + 1}...",
+            successMsg = "Moved ${friendlyAppLabel(nextPinned[target])} to dock slot #${target + 1}",
+        ) {
+            fireGlassPinnedPkgs = nextPinned
         }
     }
 
@@ -1320,6 +1377,43 @@ fun PowerToolsScreen(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     }
+                    if (fireGlassPinnedPkgs.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CytTheme.shapes.small)
+                                .background(c.surface1, CytTheme.shapes.small)
+                                .border(1.dp, c.outline, CytTheme.shapes.small)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Pinned Dock Order (Slot 1–6)",
+                                color = c.textPrimary,
+                                style = CytTheme.type.labelMedium,
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 152.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                fireGlassPinnedPkgs.forEachIndexed { idx, pinnedPkg ->
+                                    PinnedDockOrderRow(
+                                        slotNumber = idx + 1,
+                                        pkg = pinnedPkg,
+                                        canMoveLeft = !busy && idx > 0,
+                                        canMoveRight = !busy && idx < fireGlassPinnedPkgs.lastIndex,
+                                        enabled = !busy,
+                                        onMoveLeft = { moveFireGlassPinned(idx, -1) },
+                                        onMoveRight = { moveFireGlassPinned(idx, 1) },
+                                        onUnpin = { toggleFireGlassPin(pinnedPkg) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = fireGlassAppQuery,
                         onValueChange = { fireGlassAppQuery = it },
@@ -1580,7 +1674,7 @@ fun PowerToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     val lCode = h?.launcherCode
                     val lLabel = when {
-                        lCode == null && fireGlassInstalled == true -> "FireGlass Home: installed (Fire OS 5 ✓)"
+                        lCode == null && fireGlassInstalled == true -> "FireGlass Home v1.0.0 (Fire OS 5 ✓)"
                         lCode == null -> "TV Launcher: checking..."
                         lCode >= PinnedLauncher.VERSION_CODE -> "TV Launcher: v${h.launcherName ?: "?"} (latest ✓)"
                         else -> "TV Launcher: v${h.launcherName ?: "?"} (bundled latest: v${PinnedLauncher.VERSION_NAME})"
@@ -1707,34 +1801,86 @@ fun PowerToolsScreen(
                             style = CytTheme.type.bodySmall,
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            FireGlassWallpaper.entries.forEach { wallpaper ->
-                                val selected = selectedWallpaper == wallpaper
-                                val shape = CytTheme.shapes.small
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(shape)
-                                        .glass(shape, if (selected) CytTheme.highlight else CytTheme.glass)
-                                        .clickable(enabled = !busy, role = Role.Button) {
-                                            applyFireGlassWallpaper(wallpaper)
-                                        }
-                                        .padding(vertical = 10.dp, horizontal = 6.dp),
-                                    contentAlignment = Alignment.Center,
+                            FireGlassWallpaper.entries.chunked(3).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(
-                                        wallpaper.label,
-                                        color = if (selected) c.accent else c.textPrimary,
-                                        style = CytTheme.type.labelMedium,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    rowItems.forEach { wallpaper ->
+                                        val selected = selectedWallpaper == wallpaper
+                                        val shape = CytTheme.shapes.small
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(shape)
+                                                .glass(shape, if (selected) CytTheme.highlight else CytTheme.glass)
+                                                .clickable(enabled = !busy, role = Role.Button) {
+                                                    applyFireGlassWallpaper(wallpaper)
+                                                }
+                                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = 28.dp, height = 12.dp)
+                                                    .clip(CytTheme.shapes.pill)
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(wallpaper.swatchPrimary, wallpaper.swatchAccent),
+                                                        ),
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (selected) c.accent else c.outlineStrong,
+                                                        CytTheme.shapes.pill,
+                                                    ),
+                                            )
+                                            Text(
+                                                wallpaper.label,
+                                                color = if (selected) c.accent else c.textPrimary,
+                                                style = CytTheme.type.labelMedium,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CytTheme.shapes.small)
+                                .background(c.surface1, CytTheme.shapes.small)
+                                .border(1.dp, c.outline, CytTheme.shapes.small)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "Live Widget Strip (Wi-Fi · RAM · Storage)",
+                                color = c.textPrimary,
+                                style = CytTheme.type.labelMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            CompactAppPill(
+                                label = if (fireGlassWidgetsEnabled) "ON" else "OFF",
+                                tint = if (fireGlassWidgetsEnabled) c.onSuccessContainer else c.textSecondary,
+                                fill = if (fireGlassWidgetsEnabled) c.successContainer else c.surface2,
+                                borderColor = if (fireGlassWidgetsEnabled) c.success.copy(alpha = 0.45f) else c.outlineStrong,
+                                enabled = !busy,
+                                modifier = Modifier.width(64.dp),
+                                onClick = { toggleFireGlassWidgets() },
+                            )
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(
@@ -1762,7 +1908,7 @@ fun PowerToolsScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         SecondaryButton(
-                            text = "Manage Hidden Apps from Phone",
+                            text = "Manage FireGlass Apps & Dock",
                             enabled = !busy,
                             onClick = {
                                 tapHaptic()
@@ -2338,5 +2484,72 @@ private fun FireGlassAppRow(
                 onClick = onTogglePin,
             )
         }
+    }
+}
+
+@Composable
+private fun PinnedDockOrderRow(
+    slotNumber: Int,
+    pkg: String,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    enabled: Boolean,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
+    onUnpin: () -> Unit,
+) {
+    val c = CytTheme.colors
+    val shape = CytTheme.shapes.small
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.surface2, shape)
+            .border(1.dp, c.outline, shape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            "#$slotNumber",
+            color = c.accent,
+            style = CytTheme.type.labelMedium,
+            modifier = Modifier.width(24.dp),
+        )
+        Text(
+            friendlyAppLabel(pkg),
+            color = c.textPrimary,
+            style = CytTheme.type.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        CompactAppPill(
+            label = "◀",
+            tint = c.textPrimary,
+            fill = c.surface1,
+            borderColor = c.outlineStrong,
+            enabled = canMoveLeft,
+            modifier = Modifier.width(34.dp),
+            onClick = onMoveLeft,
+        )
+        CompactAppPill(
+            label = "▶",
+            tint = c.textPrimary,
+            fill = c.surface1,
+            borderColor = c.outlineStrong,
+            enabled = canMoveRight,
+            modifier = Modifier.width(34.dp),
+            onClick = onMoveRight,
+        )
+        CompactAppPill(
+            label = "✕",
+            tint = c.onDangerContainer,
+            fill = c.dangerContainer,
+            borderColor = c.danger.copy(alpha = 0.45f),
+            enabled = enabled,
+            modifier = Modifier.width(34.dp),
+            onClick = onUnpin,
+        )
     }
 }

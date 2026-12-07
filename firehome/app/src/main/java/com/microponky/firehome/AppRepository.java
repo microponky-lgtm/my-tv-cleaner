@@ -20,9 +20,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Discovers installed Fire TV / Android apps, applies clean label overrides,
- * auto-hides noisy Amazon bloat tiles on first run (100% unhideable), and
- * manages the auto-prioritized 6-app dock.
+ * Discovers installed Fire TV / Android apps, deduplicates canonical app groups
+ * (e.g. Prime Video com.amazon.avod vs com.amazon.firebat), applies clean label overrides,
+ * auto-hides noisy Amazon bloat tiles on first run (100% unhideable), and manages the
+ * auto-prioritized 6-app dock.
  *
  * Zero bitmap allocations during load for instant startup on 1 GB Fire OS 5.
  */
@@ -31,6 +32,18 @@ public final class AppRepository {
     public static final String PKG_FIRE_TV_LAUNCHER = "com.amazon.tv.launcher";
     public static final String PKG_AMAZON_APPSTORE = "com.amazon.venezia";
     public static final String PKG_SETTINGS_VIRTUAL = "com.microponky.firehome.SETTINGS";
+
+    /**
+     * Canonical deduplication groups: within each group, only the single best installed
+     * package (preferring first package with isBanner == true, else first installed in order)
+     * survives so duplicates like Prime Video (avod + firebat) NEVER appear twice.
+     */
+    private static final String[][] CANONICAL_DEDUP_GROUPS = new String[][] {
+            {"com.amazon.avod", "com.amazon.avod.thirdpartyclient", "com.amazon.firebat"},
+            {"in.startv.hotstar", "in.startv.hotstaronly", "com.jio.media.stb.ondemand"},
+            {"com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv"},
+            {"com.sonyliv", "com.jiotv.sonyliv"}
+    };
 
     /**
      * Auto-prioritized dock groups: Prime Video, JioHotstar/Hotstar, SmartTube,
@@ -145,7 +158,10 @@ public final class AppRepository {
         // 3. Ensure Amazon Appstore is discoverable even when Fire OS hides its category
         ensurePackagePresent(pm, PKG_AMAZON_APPSTORE, context.getString(R.string.tile_appstore), discovered);
 
-        // 4. First-run auto-hide of noisy Amazon bloat (only when hidden prefs not yet initialized)
+        // 4. Deduplicate canonical app groups (eliminates duplicate Prime Video, Hotstar, etc.)
+        Map<String, String> aliasToWinner = deduplicateCanonicalGroups(discovered);
+
+        // 5. First-run auto-hide of noisy Amazon bloat (only when hidden prefs not yet initialized)
         Set<String> hidden;
         boolean ranFirstTimeHideInit = false;
         if (!PrefsStore.isHiddenInitialized(context)) {
@@ -156,16 +172,17 @@ public final class AppRepository {
             hidden = PrefsStore.getHiddenPackages(context);
         }
 
-        // 5. Initialize default pinned dock apps once based on installed priority apps
+        // 6. Initialize or clean saved pinned dock apps
         List<String> pinned;
         if (!PrefsStore.isPinnedInitialized(context)) {
             pinned = buildInitialPinnedList(discovered, hidden);
             PrefsStore.savePinnedPackages(context, pinned);
         } else {
             pinned = PrefsStore.getPinnedPackages(context);
-            // If upgrading from v0.8.0, prune newly default-hidden bloat from dock once
+            boolean modified = remapAndDedupPinned(pinned, aliasToWinner);
+
+            // If upgrading from older version, prune newly default-hidden bloat from dock once
             if (ranFirstTimeHideInit) {
-                boolean modified = false;
                 for (int i = pinned.size() - 1; i >= 0; i--) {
                     if (hidden.contains(pinned.get(i))) {
                         pinned.remove(i);
@@ -174,8 +191,10 @@ public final class AppRepository {
                 }
                 if (modified) {
                     fillPinnedUpToMax(pinned, discovered, hidden);
-                    PrefsStore.savePinnedPackages(context, pinned);
                 }
+            }
+            if (modified) {
+                PrefsStore.savePinnedPackages(context, pinned);
             }
         }
 
@@ -238,6 +257,73 @@ public final class AppRepository {
         ));
 
         return new LoadedApps(dockApps, gridApps);
+    }
+
+    /**
+     * Picks the single best installed package per canonical group (preferring banner artwork,
+     * else group priority order), removes all suppressed duplicates from discovered, and returns
+     * a map of suppressed alias -> winning canonical package for remapping saved pins.
+     */
+    private static Map<String, String> deduplicateCanonicalGroups(Map<String, AppEntry> discovered) {
+        Map<String, String> aliasToWinner = new HashMap<>();
+        for (String[] group : CANONICAL_DEDUP_GROUPS) {
+            String winner = null;
+            // Pass 1: prefer first installed package in group that has a true TV banner
+            for (String candidate : group) {
+                AppEntry entry = discovered.get(candidate);
+                if (entry != null && entry.isBanner) {
+                    winner = candidate;
+                    break;
+                }
+            }
+            // Pass 2: fallback to first installed package in group order
+            if (winner == null) {
+                for (String candidate : group) {
+                    if (discovered.containsKey(candidate)) {
+                        winner = candidate;
+                        break;
+                    }
+                }
+            }
+            if (winner == null) {
+                continue;
+            }
+            for (String candidate : group) {
+                if (!candidate.equals(winner)) {
+                    discovered.remove(candidate);
+                    aliasToWinner.put(candidate, winner);
+                }
+            }
+        }
+        return aliasToWinner;
+    }
+
+    /**
+     * Remaps any suppressed alias in saved pinned_packages to its winning canonical package
+     * and deduplicates while preserving slot order.
+     */
+    private static boolean remapAndDedupPinned(List<String> pinned, Map<String, String> aliasToWinner) {
+        if (pinned == null || pinned.isEmpty() || aliasToWinner.isEmpty()) {
+            return false;
+        }
+        List<String> cleaned = new ArrayList<>();
+        boolean modified = false;
+        for (String pkg : pinned) {
+            String resolved = aliasToWinner.containsKey(pkg) ? aliasToWinner.get(pkg) : pkg;
+            if (!resolved.equals(pkg)) {
+                modified = true;
+            }
+            if (!cleaned.contains(resolved)) {
+                cleaned.add(resolved);
+            } else {
+                modified = true;
+            }
+        }
+        if (modified) {
+            pinned.clear();
+            pinned.addAll(cleaned);
+        }
+        return modified;
     }
 
     private static Set<String> buildInitialHiddenSet(Context context, Map<String, AppEntry> discovered) {

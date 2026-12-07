@@ -6,20 +6,47 @@
     <string name="greeting_evening">GOOD EVENING</string>
     <string name="pill_wifi">Wi-Fi</string>
     <string name="pill_settings">Settings</string>
-    <string name="section_all_apps">ALL APPS</string>
-    <string name="dock_hint">Hold OK or Menu to pin, hide, or change theme</string>
+    <string name="dock_hint">Hold OK or Menu for options</string>
     <string name="tile_fire_tv_home">Fire TV Home</string>
     <string name="tile_settings">Settings</string>
     <string name="tile_appstore">Amazon Appstore</string>
+
+    <!-- Context Menu Actions -->
+    <string name="action_move_left">Move Left</string>
+    <string name="action_move_right">Move Right</string>
     <string name="action_pin">Pin to Dock</string>
     <string name="action_unpin">Unpin from Dock</string>
     <string name="action_hide">Hide App</string>
-    <string name="action_show_hidden">Restore All Hidden Apps</string>
     <string name="action_app_info">App Info</string>
-    <string name="action_wallpaper">Change Wallpaper Theme</string>
-    <string name="theme_twilight_lake">Twilight Lake (Default)</string>
-    <string name="theme_aurora_night">Aurora Night</string>
-    <string name="theme_obsidian">Obsidian Glass</string>
+    <string name="action_show_hidden">Restore Hidden Apps (%1$d)</string>
+    <string name="action_wallpaper_widgets">Wallpaper &amp; Widgets</string>
+    <string name="action_fire_tv_settings">Fire TV Settings</string>
+
+    <!-- Context Menu Subtitles & Sub-Panel -->
+    <string name="subtitle_pinned_slot">Pinned · Slot %1$d of %2$d</string>
+    <string name="subtitle_all_apps">All Apps</string>
+    <string name="subtitle_system_shortcut">System Shortcut</string>
+    <string name="subtitle_back_return">Press Back to return</string>
+    <string name="widget_bar_label">Gathin Status Widget Bar</string>
+    <string name="state_on">ON</string>
+    <string name="state_off">OFF</string>
+
+    <!-- Live Widget Strip -->
+    <string name="widget_wifi_connected">Wi-Fi · %1$s</string>
+    <string name="widget_wifi_online">Wi-Fi · Online</string>
+    <string name="widget_wifi_offline">Offline</string>
+    <string name="widget_ram_free">RAM %1$d MB free</string>
+    <string name="widget_storage_gb">Storage %1$.1f GB free</string>
+    <string name="widget_storage_mb">Storage %1$d MB free</string>
+
+    <!-- 6 Curated Cinematic Wallpapers -->
+    <string name="theme_midnight_glass">Midnight Glass</string>
+    <string name="theme_twilight_mist">Twilight Mist</string>
+    <string name="theme_aurora_ribbon">Aurora Ribbon</string>
+    <string name="theme_ember_dusk">Ember Dusk</string>
+    <string name="theme_ocean_depth">Ocean Depth</string>
+    <string name="theme_pure_oled">Pure OLED</string>
+
     <string name="toast_dock_full">Dock holds up to 6 apps. Unpin one first.</string>
     <string name="toast_launch_failed">Unable to open app</string>
 </resources>

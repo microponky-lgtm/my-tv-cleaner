@@ -7,6 +7,7 @@ import android.content.Intent;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -18,7 +19,9 @@ import java.util.Set;
  *   - add_hidden:    comma-separated packages to append to hidden list
  *   - remove_hidden: comma-separated packages to remove from hidden list
  *   - pinned:        comma-separated packages (up to 6) for dock order ("__CLEAR__" clears all)
- *   - wallpaper:     "twilight_lake", "aurora_night", or "obsidian"
+ *   - wallpaper:     "midnight_glass", "twilight_mist", "aurora_ribbon", "ember_dusk",
+ *                    "ocean_depth", or "pure_oled" (legacy v0.9.0 IDs auto-normalized)
+ *   - widgets:       "1"/"on"/"true" to enable Gathin telemetry strip; "0"/"off"/"false" to disable
  *
  * Persists changes to PrefsStore and emits com.microponky.firehome.CONFIG_CHANGED
  * so MainActivity reloads live in < 200ms.
@@ -33,6 +36,7 @@ public final class ConfigReceiver extends BroadcastReceiver {
     public static final String EXTRA_REMOVE_HIDDEN = "remove_hidden";
     public static final String EXTRA_PINNED = "pinned";
     public static final String EXTRA_WALLPAPER = "wallpaper";
+    public static final String EXTRA_WIDGETS = "widgets";
 
     public static final String SENTINEL_CLEAR = "__CLEAR__";
 
@@ -113,6 +117,20 @@ public final class ConfigReceiver extends BroadcastReceiver {
             if (theme != null && !theme.trim().isEmpty()) {
                 PrefsStore.saveWallpaperTheme(context, theme);
                 changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_WIDGETS)) {
+            String raw = intent.getStringExtra(EXTRA_WIDGETS);
+            if (raw != null) {
+                String val = raw.trim().toLowerCase(Locale.US);
+                if ("1".equals(val) || "on".equals(val) || "true".equals(val)) {
+                    PrefsStore.setWidgetsEnabled(context, true);
+                    changed = true;
+                } else if ("0".equals(val) || "off".equals(val) || "false".equals(val)) {
+                    PrefsStore.setWidgetsEnabled(context, false);
+                    changed = true;
+                }
             }
         }
 
