@@ -15,13 +15,19 @@ import java.util.Set;
  *
  * Accepts ADB/intent broadcasts for action com.microponky.firehome.ACTION_UPDATE_CONFIG
  * with optional String extras:
- *   - hidden:        comma-separated packages to replace hidden list ("__CLEAR__" clears all)
- *   - add_hidden:    comma-separated packages to append to hidden list
- *   - remove_hidden: comma-separated packages to remove from hidden list
- *   - pinned:        comma-separated packages (up to 6) for dock order ("__CLEAR__" clears all)
- *   - wallpaper:     "midnight_glass", "twilight_mist", "aurora_ribbon", "ember_dusk",
- *                    "ocean_depth", or "pure_oled" (legacy v0.9.0 IDs auto-normalized)
- *   - widgets:       "1"/"on"/"true" to enable Gathin telemetry strip; "0"/"off"/"false" to disable
+ *   - hidden:         comma-separated packages to replace hidden list ("__CLEAR__" clears all)
+ *   - add_hidden:     comma-separated packages to append to hidden list
+ *   - remove_hidden:  comma-separated packages to remove from hidden list
+ *   - pinned:         comma-separated packages (up to 6) for dock order ("__CLEAR__" clears all)
+ *   - wallpaper:      "midnight_glass", "twilight_mist", "aurora_ribbon", "ember_dusk",
+ *                     "ocean_depth", or "pure_oled" (legacy v0.9.0 IDs auto-normalized)
+ *   - widgets:        "1"/"on"/"true" to enable all telemetry widgets; "0"/"off"/"false" to disable
+ *   - widget_clock:   "1"/"0" to show/hide header Clock & Date
+ *   - clock_24h:      "1"/"0" to switch between 24-hour and 12-hour clock
+ *   - widget_wifi:    "1"/"0" to show/hide Wi-Fi telemetry chip
+ *   - widget_ram:     "1"/"0" to show/hide Free RAM telemetry chip
+ *   - widget_storage: "1"/"0" to show/hide Storage telemetry chip
+ *   - dock_columns:   "4", "5", or "6" for dynamic 16:9 dock column width
  *
  * Persists changes to PrefsStore and emits com.microponky.firehome.CONFIG_CHANGED
  * so MainActivity reloads live in < 200ms.
@@ -37,6 +43,12 @@ public final class ConfigReceiver extends BroadcastReceiver {
     public static final String EXTRA_PINNED = "pinned";
     public static final String EXTRA_WALLPAPER = "wallpaper";
     public static final String EXTRA_WIDGETS = "widgets";
+    public static final String EXTRA_WIDGET_CLOCK = "widget_clock";
+    public static final String EXTRA_CLOCK_24H = "clock_24h";
+    public static final String EXTRA_WIDGET_WIFI = "widget_wifi";
+    public static final String EXTRA_WIDGET_RAM = "widget_ram";
+    public static final String EXTRA_WIDGET_STORAGE = "widget_storage";
+    public static final String EXTRA_DOCK_COLUMNS = "dock_columns";
 
     public static final String SENTINEL_CLEAR = "__CLEAR__";
 
@@ -121,14 +133,59 @@ public final class ConfigReceiver extends BroadcastReceiver {
         }
 
         if (intent.hasExtra(EXTRA_WIDGETS)) {
-            String raw = intent.getStringExtra(EXTRA_WIDGETS);
+            Boolean val = parseBooleanExtra(intent.getStringExtra(EXTRA_WIDGETS));
+            if (val != null) {
+                PrefsStore.setWidgetsEnabled(context, val.booleanValue());
+                changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_WIDGET_CLOCK)) {
+            Boolean val = parseBooleanExtra(intent.getStringExtra(EXTRA_WIDGET_CLOCK));
+            if (val != null) {
+                PrefsStore.setWidgetClockEnabled(context, val.booleanValue());
+                changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_CLOCK_24H)) {
+            Boolean val = parseBooleanExtra(intent.getStringExtra(EXTRA_CLOCK_24H));
+            if (val != null) {
+                PrefsStore.setClock24h(context, val.booleanValue());
+                changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_WIDGET_WIFI)) {
+            Boolean val = parseBooleanExtra(intent.getStringExtra(EXTRA_WIDGET_WIFI));
+            if (val != null) {
+                PrefsStore.setWidgetWifiEnabled(context, val.booleanValue());
+                changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_WIDGET_RAM)) {
+            Boolean val = parseBooleanExtra(intent.getStringExtra(EXTRA_WIDGET_RAM));
+            if (val != null) {
+                PrefsStore.setWidgetRamEnabled(context, val.booleanValue());
+                changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_WIDGET_STORAGE)) {
+            Boolean val = parseBooleanExtra(intent.getStringExtra(EXTRA_WIDGET_STORAGE));
+            if (val != null) {
+                PrefsStore.setWidgetStorageEnabled(context, val.booleanValue());
+                changed = true;
+            }
+        }
+
+        if (intent.hasExtra(EXTRA_DOCK_COLUMNS)) {
+            String raw = intent.getStringExtra(EXTRA_DOCK_COLUMNS);
             if (raw != null) {
-                String val = raw.trim().toLowerCase(Locale.US);
-                if ("1".equals(val) || "on".equals(val) || "true".equals(val)) {
-                    PrefsStore.setWidgetsEnabled(context, true);
-                    changed = true;
-                } else if ("0".equals(val) || "off".equals(val) || "false".equals(val)) {
-                    PrefsStore.setWidgetsEnabled(context, false);
+                String trimmed = raw.trim();
+                if ("4".equals(trimmed) || "5".equals(trimmed) || "6".equals(trimmed)) {
+                    PrefsStore.setDockColumns(context, Integer.parseInt(trimmed));
                     changed = true;
                 }
             }
@@ -143,6 +200,20 @@ public final class ConfigReceiver extends BroadcastReceiver {
                 // Safe fallback
             }
         }
+    }
+
+    private static Boolean parseBooleanExtra(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String val = raw.trim().toLowerCase(Locale.US);
+        if ("1".equals(val) || "on".equals(val) || "true".equals(val)) {
+            return Boolean.TRUE;
+        }
+        if ("0".equals(val) || "off".equals(val) || "false".equals(val)) {
+            return Boolean.FALSE;
+        }
+        return null;
     }
 
     private static void parseIntoCollection(String csv, Set<String> out) {

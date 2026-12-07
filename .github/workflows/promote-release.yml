@@ -132,9 +132,14 @@ jobs:
           fi
           cp PUBLIC_README.md "$PUB/README.md"
           cp LICENSE "$PUB/LICENSE"
+          [ -f CHANGELOG.md ] && cp CHANGELOG.md "$PUB/CHANGELOG.md"
+          if [ -d docs/media ]; then
+            mkdir -p "$PUB/docs/media"
+            cp -R docs/media/. "$PUB/docs/media/"
+          fi
           git -C "$PUB" config user.name "my-tv-cleaner-bot"
           git -C "$PUB" config user.email "actions@users.noreply.github.com"
-          git -C "$PUB" add README.md LICENSE
+          git -C "$PUB" add README.md LICENSE CHANGELOG.md docs/media
           if ! git -C "$PUB" diff --cached --quiet; then
             git -C "$PUB" commit -m "Update README & LICENSE for ${{ steps.ver.outputs.tag }}"
             git -C "$PUB" push -u origin HEAD:main

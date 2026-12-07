@@ -11,13 +11,16 @@ import java.util.Set;
 
 /**
  * Minimal SharedPreferences persistence for pinned dock apps, hidden apps,
- * 6 curated wallpaper themes, widget strip toggle, and HomeWatcherService pause state.
+ * 6 curated wallpaper themes, individual adjustable widgets, dock columns (4/5/6),
+ * and HomeWatcherService pause state.
  */
 public final class PrefsStore {
 
     public static final int MAX_DOCK_APPS = 6;
+    public static final int MIN_DOCK_COLUMNS = 4;
+    public static final int DEFAULT_DOCK_COLUMNS = 6;
 
-    // 6 Curated Cinematic Wallpapers (v1.0.0)
+    // 6 Curated Cinematic Wallpapers
     public static final String THEME_MIDNIGHT_GLASS = "midnight_glass";
     public static final String THEME_TWILIGHT_MIST = "twilight_mist";
     public static final String THEME_AURORA_RIBBON = "aurora_ribbon";
@@ -37,6 +40,12 @@ public final class PrefsStore {
     private static final String KEY_HIDDEN_INIT = "hidden_initialized";
     private static final String KEY_WALLPAPER_THEME = "wallpaper_theme";
     private static final String KEY_WIDGETS_ENABLED = "widgets_enabled";
+    private static final String KEY_WIDGET_CLOCK = "widget_clock";
+    private static final String KEY_CLOCK_24H = "clock_24h";
+    private static final String KEY_WIDGET_WIFI = "widget_wifi";
+    private static final String KEY_WIDGET_RAM = "widget_ram";
+    private static final String KEY_WIDGET_STORAGE = "widget_storage";
+    private static final String KEY_DOCK_COLUMNS = "dock_columns";
     private static final String KEY_WATCHER_PAUSED = "watcher_paused";
 
     private PrefsStore() {
@@ -168,7 +177,92 @@ public final class PrefsStore {
     public static void setWidgetsEnabled(Context context, boolean enabled) {
         prefs(context).edit()
                 .putBoolean(KEY_WIDGETS_ENABLED, enabled)
+                .putBoolean(KEY_WIDGET_WIFI, enabled)
+                .putBoolean(KEY_WIDGET_RAM, enabled)
+                .putBoolean(KEY_WIDGET_STORAGE, enabled)
                 .apply();
+    }
+
+    public static boolean isWidgetClockEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_WIDGET_CLOCK, true);
+    }
+
+    public static void setWidgetClockEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_WIDGET_CLOCK, enabled)
+                .apply();
+    }
+
+    public static boolean isClock24h(Context context) {
+        return prefs(context).getBoolean(KEY_CLOCK_24H, false);
+    }
+
+    public static void setClock24h(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_CLOCK_24H, enabled)
+                .apply();
+    }
+
+    public static boolean isWidgetWifiEnabled(Context context) {
+        SharedPreferences sp = prefs(context);
+        if (sp.contains(KEY_WIDGET_WIFI)) {
+            return sp.getBoolean(KEY_WIDGET_WIFI, true);
+        }
+        return sp.getBoolean(KEY_WIDGETS_ENABLED, true);
+    }
+
+    public static void setWidgetWifiEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_WIDGET_WIFI, enabled)
+                .apply();
+    }
+
+    public static boolean isWidgetRamEnabled(Context context) {
+        SharedPreferences sp = prefs(context);
+        if (sp.contains(KEY_WIDGET_RAM)) {
+            return sp.getBoolean(KEY_WIDGET_RAM, true);
+        }
+        return sp.getBoolean(KEY_WIDGETS_ENABLED, true);
+    }
+
+    public static void setWidgetRamEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_WIDGET_RAM, enabled)
+                .apply();
+    }
+
+    public static boolean isWidgetStorageEnabled(Context context) {
+        SharedPreferences sp = prefs(context);
+        if (sp.contains(KEY_WIDGET_STORAGE)) {
+            return sp.getBoolean(KEY_WIDGET_STORAGE, true);
+        }
+        return sp.getBoolean(KEY_WIDGETS_ENABLED, true);
+    }
+
+    public static void setWidgetStorageEnabled(Context context, boolean enabled) {
+        prefs(context).edit()
+                .putBoolean(KEY_WIDGET_STORAGE, enabled)
+                .apply();
+    }
+
+    public static int getDockColumns(Context context) {
+        return normalizeDockColumns(prefs(context).getInt(KEY_DOCK_COLUMNS, DEFAULT_DOCK_COLUMNS));
+    }
+
+    public static void setDockColumns(Context context, int columns) {
+        prefs(context).edit()
+                .putInt(KEY_DOCK_COLUMNS, normalizeDockColumns(columns))
+                .apply();
+    }
+
+    public static int normalizeDockColumns(int columns) {
+        if (columns <= 4) {
+            return 4;
+        }
+        if (columns == 5) {
+            return 5;
+        }
+        return 6;
     }
 
     public static boolean isWatcherPaused(Context context) {

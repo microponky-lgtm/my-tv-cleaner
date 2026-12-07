@@ -5,7 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 
 /**
- * Starts HomeWatcherService on boot only if READ_LOGS is granted and watcher is not paused.
+ * Starts HomeWatcherService on boot whenever the watcher is not paused.
+ * HomeWatcherService automatically uses logcat when READ_LOGS is granted
+ * or UsageStatsManager polling fallback otherwise.
  */
 public final class BootReceiver extends BroadcastReceiver {
 
@@ -18,13 +20,8 @@ public final class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || "android.intent.action.LOCKED_BOOT_COMPLETED".equals(action)
                 || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
-            if (!PrefsStore.isWatcherPaused(context)
-                    && HomeWatcherService.hasReadLogsPermission(context)) {
-                try {
-                    context.startService(new Intent(context.getApplicationContext(), HomeWatcherService.class));
-                } catch (Exception ignored) {
-                    // Fail silently on restricted boot contexts
-                }
+            if (!PrefsStore.isWatcherPaused(context)) {
+                HomeWatcherService.startServiceCompat(context);
             }
         }
     }

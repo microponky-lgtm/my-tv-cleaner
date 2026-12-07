@@ -48,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -386,8 +387,23 @@ fun PowerToolsScreen(
     var confirmInstallFireGlass by remember { mutableStateOf(false) }
     var confirmRemoveFireGlass by remember { mutableStateOf(false) }
     var fireGlassInstalled by remember { mutableStateOf<Boolean?>(null) }
+    val isFireOs5 = remember(tv, fireGlassInstalled) {
+        val f = tv?.facts
+        val detected = f != null &&
+            (
+                f.manufacturer.contains("amazon", ignoreCase = true) ||
+                    f.brand.contains("amazon", ignoreCase = true) ||
+                    f.model.startsWith("AFT", ignoreCase = true)
+            )
+        detected || fireGlassInstalled == true
+    }
     var selectedWallpaper by remember { mutableStateOf(FireGlassWallpaper.MIDNIGHT_GLASS) }
-    var fireGlassWidgetsEnabled by remember { mutableStateOf(true) }
+    var widgetClockEnabled by remember { mutableStateOf(true) }
+    var clock24hEnabled by remember { mutableStateOf(false) }
+    var widgetWifiEnabled by remember { mutableStateOf(true) }
+    var widgetRamEnabled by remember { mutableStateOf(true) }
+    var widgetStorageEnabled by remember { mutableStateOf(true) }
+    var fireGlassDockColumns by remember { mutableIntStateOf(5) }
     var showManageFireGlassApps by remember { mutableStateOf(false) }
     var fireGlassApps by remember { mutableStateOf<List<String>?>(null) }
     var fireGlassAppQuery by remember { mutableStateOf("") }
@@ -934,6 +950,9 @@ fun PowerToolsScreen(
                     if (grantRes.exit != 0) error("READ_LOGS grant failed (exit ${grantRes.exit}): ${grantRes.stdout}")
 
                     runCatching {
+                        execRaw(s, "pm grant com.microponky.firehome android.permission.PACKAGE_USAGE_STATS", timeoutMs = 8_000L)
+                    }
+                    runCatching {
                         execRaw(s, "appops set com.microponky.firehome SYSTEM_ALERT_WINDOW allow", timeoutMs = 8_000L)
                     }
 
@@ -1056,15 +1075,32 @@ fun PowerToolsScreen(
         }
     }
 
-    fun toggleFireGlassWidgets() {
-        val next = !fireGlassWidgetsEnabled
+    fun toggleFireGlassWidget(
+        key: String,
+        label: String,
+        currentlyEnabled: Boolean,
+        onUpdate: (Boolean) -> Unit,
+    ) {
+        val next = !currentlyEnabled
         sendFireGlassConfig(
-            extraKey = "widgets",
+            extraKey = key,
             extraValue = if (next) "1" else "0",
-            progressMsg = if (next) "Enabling FireGlass live widget strip..." else "Hiding FireGlass live widget strip...",
-            successMsg = if (next) "Live widget strip enabled on FireGlass" else "Live widget strip disabled on FireGlass",
+            progressMsg = if (next) "Enabling FireGlass $label..." else "Hiding FireGlass $label...",
+            successMsg = if (next) "$label enabled on FireGlass" else "$label hidden on FireGlass",
         ) {
-            fireGlassWidgetsEnabled = next
+            onUpdate(next)
+        }
+    }
+
+    fun setFireGlassDockColumns(columns: Int) {
+        if (columns !in 4..6) return
+        sendFireGlassConfig(
+            extraKey = "dock_columns",
+            extraValue = columns.toString(),
+            progressMsg = "Setting FireGlass dock to $columns columns...",
+            successMsg = "FireGlass dock set to $columns columns",
+        ) {
+            fireGlassDockColumns = columns
         }
     }
 
@@ -1674,13 +1710,15 @@ fun PowerToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     val lCode = h?.launcherCode
                     val lLabel = when {
-                        lCode == null && fireGlassInstalled == true -> "FireGlass Home v1.0.0 (Fire OS 5 ✓)"
+                        isFireOs5 && fireGlassInstalled == true -> "FireGlass Home v1.1.0 (Active ✓)"
+                        isFireOs5 -> "Fire OS · Stock Home"
                         lCode == null -> "TV Launcher: checking..."
                         lCode >= PinnedLauncher.VERSION_CODE -> "TV Launcher: v${h.launcherName ?: "?"} (latest ✓)"
                         else -> "TV Launcher: v${h.launcherName ?: "?"} (bundled latest: v${PinnedLauncher.VERSION_NAME})"
                     }
                     val lColor = when {
-                        lCode == null && fireGlassInstalled == true -> c.success
+                        isFireOs5 && fireGlassInstalled == true -> c.success
+                        isFireOs5 -> c.warning
                         lCode != null && lCode >= PinnedLauncher.VERSION_CODE -> c.success
                         else -> c.warning
                     }
@@ -1751,15 +1789,15 @@ fun PowerToolsScreen(
                     }
                 }
 
-                Gap(16.dp)
+                if (isFireOs5) {
+                    Gap(16.dp)
 
-                // TV Fluency & Animation Speed Tuner
-                PowerCard(title = "FireGlass Home (Fire OS 5 · Safe)") {
+                    PowerCard(title = "FireGlass Home (Fire OS · Safe)") {
                     Text(
                         if (fireGlassInstalled == true)
                             "FireGlass Home is installed. Amazon's stock launcher stays untouched—tap Fire TV tile on screen or Remove below anytime."
                         else
-                            "Gathin-style clean glass launcher (<60 KB) for Fire OS 5. Saves backup first, verifies every step, and auto-rolls back on error.",
+                            "Ultra-light liquid glass home screen for Fire OS. Saves a backup first, verifies every step, and rolls back automatically on error.",
                         color = c.textSecondary,
                         style = CytTheme.type.bodySmall,
                     )
@@ -1853,34 +1891,103 @@ fun PowerToolsScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(CytTheme.shapes.small)
-                                .background(c.surface1, CytTheme.shapes.small)
-                                .border(1.dp, c.outline, CytTheme.shapes.small)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Live Widgets",
+                            color = c.textTertiary,
+                            style = CytTheme.type.bodySmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                "Live Widget Strip (Wi-Fi · RAM · Storage)",
-                                color = c.textPrimary,
-                                style = CytTheme.type.labelMedium,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            CompactAppPill(
-                                label = if (fireGlassWidgetsEnabled) "ON" else "OFF",
-                                tint = if (fireGlassWidgetsEnabled) c.onSuccessContainer else c.textSecondary,
-                                fill = if (fireGlassWidgetsEnabled) c.successContainer else c.surface2,
-                                borderColor = if (fireGlassWidgetsEnabled) c.success.copy(alpha = 0.45f) else c.outlineStrong,
-                                enabled = !busy,
-                                modifier = Modifier.width(64.dp),
-                                onClick = { toggleFireGlassWidgets() },
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FireGlassOptionChip(
+                                    label = "Clock",
+                                    selected = widgetClockEnabled,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        toggleFireGlassWidget("widget_clock", "Clock", widgetClockEnabled) {
+                                            widgetClockEnabled = it
+                                        }
+                                    },
+                                )
+                                FireGlassOptionChip(
+                                    label = "24h",
+                                    selected = clock24hEnabled,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        toggleFireGlassWidget("clock_24h", "24h Clock", clock24hEnabled) {
+                                            clock24hEnabled = it
+                                        }
+                                    },
+                                )
+                                FireGlassOptionChip(
+                                    label = "Wi-Fi",
+                                    selected = widgetWifiEnabled,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        toggleFireGlassWidget("widget_wifi", "Wi-Fi", widgetWifiEnabled) {
+                                            widgetWifiEnabled = it
+                                        }
+                                    },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FireGlassOptionChip(
+                                    label = "RAM",
+                                    selected = widgetRamEnabled,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        toggleFireGlassWidget("widget_ram", "RAM", widgetRamEnabled) {
+                                            widgetRamEnabled = it
+                                        }
+                                    },
+                                )
+                                FireGlassOptionChip(
+                                    label = "Storage",
+                                    selected = widgetStorageEnabled,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        toggleFireGlassWidget("widget_storage", "Storage", widgetStorageEnabled) {
+                                            widgetStorageEnabled = it
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Dock Columns",
+                            color = c.textTertiary,
+                            style = CytTheme.type.bodySmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(4, 5, 6).forEach { cols ->
+                                FireGlassOptionChip(
+                                    label = "$cols Columns",
+                                    selected = fireGlassDockColumns == cols,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { setFireGlassDockColumns(cols) },
+                                )
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(
@@ -1918,9 +2025,11 @@ fun PowerToolsScreen(
                         )
                     }
                 }
+                }
 
                 Gap(16.dp)
 
+                // TV Fluency & Animation Speed Tuner
                 PowerCard(title = "TV Fluency & Animation Speed") {
                     val scales = animScales
                     val activePreset = scales?.matchingPreset()
@@ -2550,6 +2659,53 @@ private fun PinnedDockOrderRow(
             enabled = enabled,
             modifier = Modifier.width(34.dp),
             onClick = onUnpin,
+        )
+    }
+}
+
+@Composable
+private fun FireGlassOptionChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = CytTheme.colors
+    val shape = CytTheme.shapes.small
+    Row(
+        modifier = modifier
+            .height(38.dp)
+            .clip(shape)
+            .glass(shape, if (selected) CytTheme.highlight else CytTheme.glass)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        !enabled -> c.textTertiary
+                        selected -> c.success
+                        else -> c.outlineStrong
+                    },
+                ),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            label,
+            color = when {
+                !enabled -> c.textTertiary
+                selected -> c.accent
+                else -> c.textPrimary
+            },
+            style = CytTheme.type.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

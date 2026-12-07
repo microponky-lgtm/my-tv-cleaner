@@ -63,7 +63,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FireGlass Home v1.0.0 — Zero-lag 60fps pure-Java Gathin-grade glass launcher
+ * FireGlass Home v1.1.0 — Zero-lag 60fps pure-Java Gathin-grade liquid glass launcher
  * built for Amazon Fire TV Stick 2nd Gen (Fire OS 5.2.9.5 / API 22 / 1 GB RAM / Mali-450).
  */
 public final class MainActivity extends Activity {
@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
     private static final float MENU_ROW_FOCUS_SCALE = 1.02f;
     private static final long SETTINGS_WATCHER_PAUSE_MS = 8000L;
 
-    // Ordered Fire OS Settings components — NEVER use Settings.ACTION_SETTINGS (CTSDummySettingsHandler)
+    // Ordered Fire OS Settings components — avoids generic Android settings action (CTSDummySettingsHandler)
     private static final ComponentName[] SETTINGS_COMPONENTS = new ComponentName[] {
             new ComponentName("com.amazon.tv.launcher", "com.amazon.tv.launcher.ui.MainSettingsActivity"),
             new ComponentName("com.amazon.tv.launcher", "com.amazon.tv.launcher.ui.SettingsActivity"),
@@ -110,16 +110,24 @@ public final class MainActivity extends Activity {
             R.string.theme_pure_oled
     };
 
-    // Context menu action IDs
+    // Context menu action IDs & Wallpaper/Widgets sub-panel focus indices
     private static final int ACT_MOVE_LEFT = 1;
     private static final int ACT_MOVE_RIGHT = 2;
     private static final int ACT_WALLPAPER_WIDGETS = 8;
+
+    private static final int SUB_FOCUS_CLOCK = -6;
+    private static final int SUB_FOCUS_24H = -5;
+    private static final int SUB_FOCUS_WIFI = -4;
+    private static final int SUB_FOCUS_RAM = -3;
+    private static final int SUB_FOCUS_STORAGE = -2;
+    private static final int SUB_FOCUS_DOCK_COLS = -1;
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
     private final DecelerateInterpolator mDecelerate = new DecelerateInterpolator();
 
-    private final SimpleDateFormat mTimeFormat = new SimpleDateFormat("h:mm a", Locale.getDefault());
+    private final SimpleDateFormat mTimeFormat12 = new SimpleDateFormat("h:mm a", Locale.getDefault());
+    private final SimpleDateFormat mTimeFormat24 = new SimpleDateFormat("HH:mm", Locale.getDefault());
     private final SimpleDateFormat mDateFormat = new SimpleDateFormat("EEEE d MMMM", Locale.getDefault());
 
     // Core layout views
@@ -127,6 +135,7 @@ public final class MainActivity extends Activity {
     private ScrollView mScrollView;
     private LinearLayout mHeroViewport;
     private TextView mGreetingView;
+    private LinearLayout mClockLine;
     private TextView mClockView;
     private TextView mDateView;
     private View mWifiPill;
@@ -137,12 +146,15 @@ public final class MainActivity extends Activity {
     private LinearLayout mDockRow;
     private GridLayout mAllAppsGrid;
 
-    // Gathin-style live widget strip
+    // Gathin-style live widget strip (individually toggleable chips)
     private LinearLayout mWidgetStrip;
+    private LinearLayout mWidgetWifiChip;
     private View mWidgetWifiDot;
     private TextView mWidgetWifiText;
+    private LinearLayout mWidgetRamChip;
     private View mWidgetRamDot;
     private TextView mWidgetRamText;
+    private LinearLayout mWidgetStorageChip;
     private View mWidgetStorageDot;
     private TextView mWidgetStorageText;
 
@@ -165,17 +177,18 @@ public final class MainActivity extends Activity {
     private GradientDrawable mFireTvHomeBgDrawable;
     private GradientDrawable mFireTvHomeSheen;
     private GradientDrawable mAppstoreIconBadge;
-    private GradientDrawable mPillBgUnfocused;
-    private GradientDrawable mPillBgFocused;
-    private GradientDrawable mWidgetChipBg;
+    private LayerDrawable mPillBgUnfocused;
+    private LayerDrawable mPillBgFocused;
+    private LayerDrawable mWidgetChipBg;
     private GradientDrawable mDotGreen;
     private GradientDrawable mDotAmber;
     private GradientDrawable mDotRed;
     private LayerDrawable mGlassSheetBg;
     private GradientDrawable mMenuRowBgUnfocused;
-    private GradientDrawable mMenuRowBgFocused;
+    private LayerDrawable mMenuRowBgFocused;
     private GradientDrawable mTogglePillOn;
     private GradientDrawable mTogglePillOff;
+    private GradientDrawable mDockColsPillBg;
     private ViewOutlineProvider mTileOutlineProvider;
     private ViewOutlineProvider mBadgeOutlineProvider;
     private final Map<Integer, GradientDrawable> mAccentCardBgCache = new HashMap<>();
@@ -229,6 +242,7 @@ public final class MainActivity extends Activity {
             if (!desiredTheme.equals(mLoadedWallpaperTheme)) {
                 loadWallpaperAsync(desiredTheme);
             }
+            updateClock();
             syncWidgetStripVisibility();
             reloadAppsAsync();
         }
@@ -251,6 +265,7 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         overridePendingTransition(0, 0);
+        HomeWatcherService.dismissCurtain();
         if (mOverlayVisible) {
             closeOverlay();
         }
@@ -261,7 +276,8 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         overridePendingTransition(0, 0);
-        // Explicitly opening FireGlass Home resumes the dual-layer instant watcher
+        HomeWatcherService.dismissCurtain();
+        // Explicitly opening FireGlass Home resumes the 3-layer instant watcher
         HomeWatcherService.resumeAndStart(this);
         registerLiveReceivers();
         updateClock();
@@ -384,42 +400,29 @@ public final class MainActivity extends Activity {
 
         mAppstoreIconBadge = createGlassDrawable(0x18FFFFFF, 0x28FFFFFF, dp(1), dp(10));
 
-        // Header status pills
+        // Header status pills — multi-layer liquid glass with specular top-edge sheen + crisp luminous border
         float pillRadiusPx = dp(18);
-        mPillBgUnfocused = createGlassDrawable(0x8A2778C6, 0x70BEE6FF, dp(1), pillRadiusPx);
-        mPillBgFocused = createGlassDrawable(0xD43A96EC, 0xF5FFFFFF, dp(2), pillRadiusPx);
+        mPillBgUnfocused = createLiquidGlassLayer(0x66163C6B, 0x58BAE6FD, dpFloat(1.2f), pillRadiusPx, 0x32FFFFFF, dp(16));
+        mPillBgFocused = createLiquidGlassLayer(0xC82E8AE6, 0xF8FFFFFF, dp(2), pillRadiusPx, 0x48FFFFFF, dp(16));
 
-        // Live Widget Strip chips & status dots
-        mWidgetChipBg = createGlassDrawable(0x58091226, 0x2EFFFFFF, dp(1), dp(13));
+        // Live Widget Strip chips — multi-layer liquid glass with specular top sheen & crisp rim
+        mWidgetChipBg = createLiquidGlassLayer(0x520B142A, 0x40FFFFFF, dpFloat(1.1f), dp(13), 0x2AFFFFFF, dp(12));
         mDotGreen = createCircleDrawable(0xFF34D399);
         mDotAmber = createCircleDrawable(0xFFFBBF24);
         mDotRed = createCircleDrawable(0xFFF87171);
 
-        // Frosted-glass overlay modal sheet background (24dp radius + specular top sheen)
-        GradientDrawable sheetBase = new GradientDrawable();
-        sheetBase.setShape(GradientDrawable.RECTANGLE);
-        sheetBase.setColor(0xEB0B1224);
-        sheetBase.setCornerRadius(dp(24));
-        sheetBase.setStroke(dpFloat(1.2f), 0x38FFFFFF);
-
-        GradientDrawable sheetSheen = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x1AFFFFFF, 0x00FFFFFF});
-        float sheenR = dp(23);
-        sheetSheen.setCornerRadii(new float[] {sheenR, sheenR, sheenR, sheenR, 0f, 0f, 0f, 0f});
-
-        mGlassSheetBg = new LayerDrawable(new Drawable[] {sheetBase, sheetSheen});
-        int inset = dp(1);
-        mGlassSheetBg.setLayerInset(1, inset, inset, inset, dp(160));
+        // Frosted-glass overlay modal sheet background (24dp radius + rich specular top sheen + 1.2dp luminous rim)
+        mGlassSheetBg = createLiquidGlassLayer(0xEB0B142A, 0x45FFFFFF, dpFloat(1.2f), dp(24), 0x2AFFFFFF, dp(160));
 
         // Context menu pill rows
         float rowRadius = dp(13);
-        mMenuRowBgUnfocused = createGlassDrawable(0x12FFFFFF, 0x1AFFFFFF, dp(1), rowRadius);
-        mMenuRowBgFocused = createGlassDrawable(0x3D38BDF8, 0xF5FFFFFF, dp(2), rowRadius);
+        mMenuRowBgUnfocused = createGlassDrawable(0x14FFFFFF, 0x22FFFFFF, dp(1), rowRadius);
+        mMenuRowBgFocused = createLiquidGlassLayer(0x4038BDF8, 0xF5FFFFFF, dp(2), rowRadius, 0x2EFFFFFF, dp(18));
 
-        // Toggle status pills in Wallpaper & Widgets sub-panel
+        // Toggle status pills & Dock Columns badge in Wallpaper & Widgets sub-panel
         mTogglePillOn = createGlassDrawable(0xFF34D399, 0x00000000, 0, dp(10));
         mTogglePillOff = createGlassDrawable(0xFF64748B, 0x00000000, 0, dp(10));
+        mDockColsPillBg = createGlassDrawable(0xFF38BDF8, 0x00000000, 0, dp(10));
     }
 
     private GradientDrawable getAccentCardDrawable(int accentColor) {
@@ -618,11 +621,13 @@ public final class MainActivity extends Activity {
 
         mHeroViewport.addView(titleRow);
 
-        // Bottom-anchored 6-slot Frosted-Glass Dock Container
+        // Bottom-anchored Dynamic-Width Frosted-Glass Dock Container (hugs 1..6 tiles centered)
         mDockContainer = new FrameLayout(this);
-        mDockContainer.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams dockContainerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dockContainerLp.gravity = Gravity.CENTER_HORIZONTAL;
+        mDockContainer.setLayoutParams(dockContainerLp);
         mDockContainer.setBackgroundResource(R.drawable.bg_dock);
         mDockContainer.setPadding(dp(10), dp(10), dp(10), dp(10));
         mDockContainer.setClipChildren(false);
@@ -632,7 +637,7 @@ public final class MainActivity extends Activity {
         mDockRow.setOrientation(LinearLayout.HORIZONTAL);
         mDockRow.setGravity(Gravity.CENTER_VERTICAL);
         mDockRow.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         mDockRow.setClipChildren(false);
         mDockRow.setClipToPadding(false);
@@ -695,14 +700,14 @@ public final class MainActivity extends Activity {
         mGreetingView.setShadowLayer(4f, 0f, 1f, 0x66000000);
         leftCol.addView(mGreetingView);
 
-        LinearLayout clockLine = new LinearLayout(this);
-        clockLine.setOrientation(LinearLayout.HORIZONTAL);
-        clockLine.setGravity(Gravity.CENTER_VERTICAL);
+        mClockLine = new LinearLayout(this);
+        mClockLine.setOrientation(LinearLayout.HORIZONTAL);
+        mClockLine.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams clockLineLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         clockLineLp.topMargin = dp(2);
-        clockLine.setLayoutParams(clockLineLp);
+        mClockLine.setLayoutParams(clockLineLp);
 
         mClockView = new TextView(this);
         mClockView.setTextColor(Color.WHITE);
@@ -710,7 +715,7 @@ public final class MainActivity extends Activity {
         mClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         mClockView.setSingleLine(true);
         mClockView.setShadowLayer(6f, 0f, 2f, 0x70000000);
-        clockLine.addView(mClockView);
+        mClockLine.addView(mClockView);
 
         TextView divider = new TextView(this);
         divider.setText("|");
@@ -723,7 +728,7 @@ public final class MainActivity extends Activity {
         divLp.leftMargin = dp(10);
         divLp.rightMargin = dp(10);
         divider.setLayoutParams(divLp);
-        clockLine.addView(divider);
+        mClockLine.addView(divider);
 
         mDateView = new TextView(this);
         mDateView.setTextColor(0xE6FFFFFF);
@@ -732,9 +737,9 @@ public final class MainActivity extends Activity {
         mDateView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         mDateView.setSingleLine(true);
         mDateView.setShadowLayer(4f, 0f, 1f, 0x66000000);
-        clockLine.addView(mDateView);
+        mClockLine.addView(mDateView);
 
-        leftCol.addView(clockLine);
+        leftCol.addView(mClockLine);
         header.addView(leftCol);
 
         // Right block: Frosted glass Wi-Fi & Settings pills
@@ -838,7 +843,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Lightweight Gathin-style telemetry widget strip (non-focusable, 0 D-pad friction).
+     * Lightweight Gathin-style individually toggleable telemetry widget strip
+     * (non-focusable, 0 D-pad friction, singleLine + ellipsize=END + maxWidth=220dp).
      */
     private LinearLayout buildWidgetStrip() {
         mWidgetStrip = new LinearLayout(this);
@@ -846,31 +852,31 @@ public final class MainActivity extends Activity {
         mWidgetStrip.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(26));
+                ViewGroup.LayoutParams.WRAP_CONTENT);
         stripLp.topMargin = dp(10);
         mWidgetStrip.setLayoutParams(stripLp);
         mWidgetStrip.setFocusable(false);
 
         // Chip 1: Wi-Fi status
-        LinearLayout wifiChip = createTelemetryChip(true);
-        mWidgetWifiDot = wifiChip.getChildAt(0);
-        mWidgetWifiText = (TextView) wifiChip.getChildAt(1);
+        mWidgetWifiChip = createTelemetryChip(true);
+        mWidgetWifiDot = mWidgetWifiChip.getChildAt(0);
+        mWidgetWifiText = (TextView) mWidgetWifiChip.getChildAt(1);
         mWidgetWifiText.setText(R.string.widget_wifi_online);
-        mWidgetStrip.addView(wifiChip);
+        mWidgetStrip.addView(mWidgetWifiChip);
 
         // Chip 2: Free RAM
-        LinearLayout ramChip = createTelemetryChip(true);
-        mWidgetRamDot = ramChip.getChildAt(0);
-        mWidgetRamText = (TextView) ramChip.getChildAt(1);
+        mWidgetRamChip = createTelemetryChip(true);
+        mWidgetRamDot = mWidgetRamChip.getChildAt(0);
+        mWidgetRamText = (TextView) mWidgetRamChip.getChildAt(1);
         mWidgetRamText.setText(getString(R.string.widget_ram_free, 0));
-        mWidgetStrip.addView(ramChip);
+        mWidgetStrip.addView(mWidgetRamChip);
 
         // Chip 3: Free Storage
-        LinearLayout storageChip = createTelemetryChip(false);
-        mWidgetStorageDot = storageChip.getChildAt(0);
-        mWidgetStorageText = (TextView) storageChip.getChildAt(1);
+        mWidgetStorageChip = createTelemetryChip(false);
+        mWidgetStorageDot = mWidgetStorageChip.getChildAt(0);
+        mWidgetStorageText = (TextView) mWidgetStorageChip.getChildAt(1);
         mWidgetStorageText.setText(getString(R.string.widget_storage_mb, 0));
-        mWidgetStrip.addView(storageChip);
+        mWidgetStrip.addView(mWidgetStorageChip);
 
         return mWidgetStrip;
     }
@@ -882,10 +888,11 @@ public final class MainActivity extends Activity {
         chip.setFocusable(false);
         chip.setClickable(false);
         chip.setBackground(mWidgetChipBg);
-        chip.setPadding(dp(10), 0, dp(10), 0);
+        chip.setPadding(dp(10), dp(4), dp(10), dp(4));
+        chip.setMinimumHeight(dp(26));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(26));
+                ViewGroup.LayoutParams.WRAP_CONTENT);
         if (addRightMargin) {
             lp.rightMargin = dp(8);
         }
@@ -899,28 +906,73 @@ public final class MainActivity extends Activity {
         chip.addView(dot);
 
         TextView text = new TextView(this);
-        text.setTextColor(0xE6FFFFFF);
+        text.setTextColor(0xF0FFFFFF);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         text.setSingleLine(true);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        text.setMaxWidth(dp(220));
         chip.addView(text);
 
         return chip;
     }
 
+    private boolean isAnyTelemetryWidgetEnabled() {
+        return PrefsStore.isWidgetWifiEnabled(this)
+                || PrefsStore.isWidgetRamEnabled(this)
+                || PrefsStore.isWidgetStorageEnabled(this);
+    }
+
     private void syncWidgetStripVisibility() {
+        boolean clockOn = PrefsStore.isWidgetClockEnabled(this);
+        if (mGreetingView != null) {
+            mGreetingView.setVisibility(clockOn ? View.VISIBLE : View.GONE);
+        }
+        if (mClockLine != null) {
+            mClockLine.setVisibility(clockOn ? View.VISIBLE : View.GONE);
+        }
+
         if (mWidgetStrip == null) {
             return;
         }
-        boolean enabled = PrefsStore.isWidgetsEnabled(this);
-        mWidgetStrip.setVisibility(enabled ? View.VISIBLE : View.GONE);
-        if (enabled) {
+
+        boolean wifiOn = PrefsStore.isWidgetWifiEnabled(this);
+        boolean ramOn = PrefsStore.isWidgetRamEnabled(this);
+        boolean storageOn = PrefsStore.isWidgetStorageEnabled(this);
+
+        if (mWidgetWifiChip != null) {
+            mWidgetWifiChip.setVisibility(wifiOn ? View.VISIBLE : View.GONE);
+            setChipRightMargin(mWidgetWifiChip, (ramOn || storageOn) ? dp(8) : 0);
+        }
+        if (mWidgetRamChip != null) {
+            mWidgetRamChip.setVisibility(ramOn ? View.VISIBLE : View.GONE);
+            setChipRightMargin(mWidgetRamChip, storageOn ? dp(8) : 0);
+        }
+        if (mWidgetStorageChip != null) {
+            mWidgetStorageChip.setVisibility(storageOn ? View.VISIBLE : View.GONE);
+            setChipRightMargin(mWidgetStorageChip, 0);
+        }
+
+        boolean anyTelemetry = wifiOn || ramOn || storageOn;
+        mWidgetStrip.setVisibility(anyTelemetry ? View.VISIBLE : View.GONE);
+        if (anyTelemetry) {
             refreshWidgetTelemetryAsync();
         }
     }
 
+    private void setChipRightMargin(View chip, int marginPx) {
+        ViewGroup.LayoutParams rawLp = chip.getLayoutParams();
+        if (rawLp instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) rawLp;
+            if (lp.rightMargin != marginPx) {
+                lp.rightMargin = marginPx;
+                chip.setLayoutParams(lp);
+            }
+        }
+    }
+
     private void refreshWidgetTelemetryAsync() {
-        if (!PrefsStore.isWidgetsEnabled(this) || mWidgetStrip == null) {
+        if (!isAnyTelemetryWidgetEnabled() || mWidgetStrip == null) {
             return;
         }
         mBgExecutor.execute(new Runnable() {
@@ -1066,7 +1118,6 @@ public final class MainActivity extends Activity {
         mCurrentGridApps = new ArrayList<>(loaded.gridApps);
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        mDockTileHeightPx = (dm.heightPixels <= 760) ? dp(74) : dp(84);
 
         rebuildDockRowLive();
 
@@ -1074,7 +1125,7 @@ public final class MainActivity extends Activity {
         int usableWidthPx = dm.widthPixels - dp(88);
         int tileMarginPx = dp(4);
         int tileWidthPx = Math.max(dp(104), (usableWidthPx - (GRID_COLUMNS * 2 * tileMarginPx)) / GRID_COLUMNS);
-        int tileHeightPx = mDockTileHeightPx;
+        int tileHeightPx = Math.round(tileWidthPx * 9f / 16f);
 
         int gridCount = mCurrentGridApps.size();
         for (int i = 0; i < gridCount; i++) {
@@ -1100,15 +1151,38 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Builds the bottom dock with fixed 16:9 tile dimensions computed from dockColumns (4, 5, or 6)
+     * and usable screen width (dm.widthPixels - dp(96)). Because mDockContainer and mDockRow use
+     * WRAP_CONTENT centered horizontally, 1..6 pinned apps always retain exact 16:9 aspect ratios
+     * and unclipped glass focus halos without ever stretching.
+     */
     private void rebuildDockRowLive() {
         mDockRow.removeAllViews();
         int dockCount = mCurrentDockApps.size();
+        if (mDockContainer != null) {
+            mDockContainer.setVisibility(dockCount > 0 ? View.VISIBLE : View.GONE);
+        }
+        if (dockCount == 0) {
+            return;
+        }
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int dockCols = PrefsStore.getDockColumns(this);
+        int effectiveCols = Math.max(dockCols, dockCount);
+        int usableWidthPx = dm.widthPixels - dp(96);
+        int innerUsablePx = Math.max(dp(240), usableWidthPx - dp(20));
+        int tileMarginPx = dp(3);
+        int tileWidthPx = Math.max(dp(104), (innerUsablePx - (effectiveCols * tileMarginPx * 2)) / effectiveCols);
+        int tileHeightPx = Math.round(tileWidthPx * 9f / 16f);
+        mDockTileHeightPx = tileHeightPx;
+
         for (int i = 0; i < dockCount; i++) {
             AppEntry entry = mCurrentDockApps.get(i);
             View tile = createTileView(entry, true, i);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, mDockTileHeightPx, 1f);
-            lp.leftMargin = dp(3);
-            lp.rightMargin = dp(3);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(tileWidthPx, tileHeightPx);
+            lp.leftMargin = tileMarginPx;
+            lp.rightMargin = tileMarginPx;
             tile.setLayoutParams(lp);
             mDockRow.addView(tile);
         }
@@ -1645,7 +1719,7 @@ public final class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         mOverlayInSubPanel = true;
-                        renderWallpaperWidgetsSubPanel(-1);
+                        renderWallpaperWidgetsSubPanel(SUB_FOCUS_CLOCK);
                     }
                 });
         mOverlayBody.addView(wallpaperRow);
@@ -1709,8 +1783,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Sub-Panel B: Wallpaper & Widgets inside the same translucent frosted-glass sheet.
-     * FocusIndex: -1 = widget toggle row, 0..5 = wallpaper theme row.
+     * Sub-Panel B: Individual Adjustable Widgets, Dock Columns (4 / 5 / 6), & 6 Wallpapers
+     * inside the same translucent frosted-glass sheet.
      */
     private void renderWallpaperWidgetsSubPanel(int focusIndex) {
         if (mOverlayBody == null) {
@@ -1724,22 +1798,105 @@ public final class MainActivity extends Activity {
                 getString(R.string.subtitle_back_return)));
         mOverlayBody.addView(buildOverlayDivider());
 
-        // Section 1: Gathin Status Widget Bar Toggle Row
-        final boolean widgetsOn = PrefsStore.isWidgetsEnabled(this);
-        View widgetToggleRow = buildWidgetToggleRow(widgetsOn, new View.OnClickListener() {
+        View focusTarget = null;
+
+        // Section 1: Individual Widgets & Dock Columns
+        mOverlayBody.addView(buildSubSectionLabel(getString(R.string.section_widgets_dock)));
+
+        final boolean clockOn = PrefsStore.isWidgetClockEnabled(this);
+        View clockRow = buildToggleRow(getString(R.string.widget_toggle_clock), clockOn, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                PrefsStore.setWidgetsEnabled(MainActivity.this, !widgetsOn);
+                PrefsStore.setWidgetClockEnabled(MainActivity.this, !clockOn);
                 syncWidgetStripVisibility();
-                renderWallpaperWidgetsSubPanel(-1);
+                renderWallpaperWidgetsSubPanel(SUB_FOCUS_CLOCK);
             }
         });
-        mOverlayBody.addView(widgetToggleRow);
+        mOverlayBody.addView(clockRow);
+        if (focusIndex == SUB_FOCUS_CLOCK) {
+            focusTarget = clockRow;
+        }
+
+        final boolean clock24h = PrefsStore.isClock24h(this);
+        View clock24Row = buildToggleRow(getString(R.string.widget_toggle_24h), clock24h, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                PrefsStore.setClock24h(MainActivity.this, !clock24h);
+                updateClock();
+                renderWallpaperWidgetsSubPanel(SUB_FOCUS_24H);
+            }
+        });
+        mOverlayBody.addView(clock24Row);
+        if (focusIndex == SUB_FOCUS_24H) {
+            focusTarget = clock24Row;
+        }
+
+        final boolean wifiOn = PrefsStore.isWidgetWifiEnabled(this);
+        View wifiRow = buildToggleRow(getString(R.string.widget_toggle_wifi), wifiOn, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                PrefsStore.setWidgetWifiEnabled(MainActivity.this, !wifiOn);
+                syncWidgetStripVisibility();
+                renderWallpaperWidgetsSubPanel(SUB_FOCUS_WIFI);
+            }
+        });
+        mOverlayBody.addView(wifiRow);
+        if (focusIndex == SUB_FOCUS_WIFI) {
+            focusTarget = wifiRow;
+        }
+
+        final boolean ramOn = PrefsStore.isWidgetRamEnabled(this);
+        View ramRow = buildToggleRow(getString(R.string.widget_toggle_ram), ramOn, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                PrefsStore.setWidgetRamEnabled(MainActivity.this, !ramOn);
+                syncWidgetStripVisibility();
+                renderWallpaperWidgetsSubPanel(SUB_FOCUS_RAM);
+            }
+        });
+        mOverlayBody.addView(ramRow);
+        if (focusIndex == SUB_FOCUS_RAM) {
+            focusTarget = ramRow;
+        }
+
+        final boolean storageOn = PrefsStore.isWidgetStorageEnabled(this);
+        View storageRow = buildToggleRow(getString(R.string.widget_toggle_storage), storageOn, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                PrefsStore.setWidgetStorageEnabled(MainActivity.this, !storageOn);
+                syncWidgetStripVisibility();
+                renderWallpaperWidgetsSubPanel(SUB_FOCUS_STORAGE);
+            }
+        });
+        mOverlayBody.addView(storageRow);
+        if (focusIndex == SUB_FOCUS_STORAGE) {
+            focusTarget = storageRow;
+        }
+
+        final int dockCols = PrefsStore.getDockColumns(this);
+        View dockColsRow = buildValueBadgeRow(
+                getString(R.string.dock_columns_label),
+                String.valueOf(dockCols),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int next = (dockCols == 4) ? 5 : (dockCols == 5 ? 6 : 4);
+                        PrefsStore.setDockColumns(MainActivity.this, next);
+                        rebuildDockRowLive();
+                        renderWallpaperWidgetsSubPanel(SUB_FOCUS_DOCK_COLS);
+                    }
+                });
+        mOverlayBody.addView(dockColsRow);
+        if (focusIndex == SUB_FOCUS_DOCK_COLS) {
+            focusTarget = dockColsRow;
+        }
+
+        mOverlayBody.addView(buildOverlayDivider());
 
         // Section 2: 6 Curated Wallpaper Theme Rows with Live Color Swatch
-        String activeTheme = PrefsStore.getWallpaperTheme(this);
-        View focusTarget = (focusIndex == -1) ? widgetToggleRow : null;
+        mOverlayBody.addView(buildSubSectionLabel(getString(R.string.section_wallpapers)));
 
+        String activeTheme = PrefsStore.getWallpaperTheme(this);
         for (int i = 0; i < WALLPAPER_THEME_IDS.length; i++) {
             final int idx = i;
             final String themeId = WALLPAPER_THEME_IDS[i];
@@ -1762,9 +1919,10 @@ public final class MainActivity extends Activity {
             }
         }
 
-        if (focusTarget != null) {
-            focusTarget.requestFocus();
+        if (focusTarget == null) {
+            focusTarget = clockRow;
         }
+        focusTarget.requestFocus();
     }
 
     private LinearLayout buildOverlayHeader(AppEntry entry, String title, String subtitle) {
@@ -1878,11 +2036,27 @@ public final class MainActivity extends Activity {
         return row;
     }
 
-    private LinearLayout buildWidgetToggleRow(boolean isOn, View.OnClickListener clickListener) {
+    private TextView buildSubSectionLabel(String title) {
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTextColor(0x88FFFFFF);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tv.setLetterSpacing(0.14f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(6);
+        lp.leftMargin = dp(2);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private LinearLayout buildToggleRow(String label, boolean isOn, View.OnClickListener clickListener) {
         LinearLayout row = createBaseMenuRow(true, clickListener);
 
         TextView labelTv = new TextView(this);
-        labelTv.setText(R.string.widget_bar_label);
+        labelTv.setText(label);
         labelTv.setTextColor(0xE6FFFFFF);
         labelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         labelTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -1899,6 +2073,31 @@ public final class MainActivity extends Activity {
         pill.setPadding(dp(10), dp(3), dp(10), dp(3));
         pill.setBackground(isOn ? mTogglePillOn : mTogglePillOff);
         row.addView(pill);
+
+        return row;
+    }
+
+    private LinearLayout buildValueBadgeRow(String label, String badgeText, View.OnClickListener clickListener) {
+        LinearLayout row = createBaseMenuRow(true, clickListener);
+
+        TextView labelTv = new TextView(this);
+        labelTv.setText(label);
+        labelTv.setTextColor(0xE6FFFFFF);
+        labelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        labelTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        labelTv.setSingleLine(true);
+        labelTv.setEllipsize(TextUtils.TruncateAt.END);
+        labelTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(labelTv);
+
+        TextView badge = new TextView(this);
+        badge.setText(badgeText);
+        badge.setTextColor(0xFF061524);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        badge.setPadding(dp(12), dp(3), dp(12), dp(3));
+        badge.setBackground(mDockColsPillBg);
+        row.addView(badge);
 
         return row;
     }
@@ -1971,7 +2170,7 @@ public final class MainActivity extends Activity {
     }
 
     // -------------------------------------------------------------------------
-    // App Launching & Fire OS Settings Resolution (Zero Settings.ACTION_SETTINGS)
+    // App Launching & Fire OS Settings Resolution (Direct Fire OS Components)
     // -------------------------------------------------------------------------
 
     private void launchEntry(AppEntry entry) {
@@ -2024,8 +2223,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Opens Fire OS Settings or Wi-Fi Settings safely without EVER calling
-     * Settings.ACTION_SETTINGS (which triggers Amazon's CTSDummySettingsHandler -> Fire TV Home).
+     * Opens Fire OS Settings or Wi-Fi Settings safely via explicit exported components
+     * (avoiding Amazon's CTSDummySettingsHandler redirect to Fire TV Home).
      * Pauses HomeWatcherService for 8000 ms and checks pm.resolveActivity + exported per component.
      */
     private void openSystemSettings(boolean isWifi) {
@@ -2112,6 +2311,31 @@ public final class MainActivity extends Activity {
         return gd;
     }
 
+    /**
+     * Pre-allocated 2-layer Liquid Glassmorphism drawable: translucent base + crisp luminous border
+     * paired with a top-edge specular sheen gradient (zero blur shaders, 60fps Mali-450 safe).
+     */
+    private LayerDrawable createLiquidGlassLayer(
+            int fillColor,
+            int strokeColor,
+            int strokePx,
+            float radiusPx,
+            int sheenTopColor,
+            int sheenBottomInsetPx) {
+        GradientDrawable base = createGlassDrawable(fillColor, strokeColor, strokePx, radiusPx);
+
+        GradientDrawable sheen = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {sheenTopColor, 0x00FFFFFF});
+        float innerR = Math.max(0f, radiusPx - dp(1));
+        sheen.setCornerRadii(new float[] {innerR, innerR, innerR, innerR, 0f, 0f, 0f, 0f});
+
+        LayerDrawable layer = new LayerDrawable(new Drawable[] {base, sheen});
+        int inset = Math.max(1, dp(1));
+        layer.setLayerInset(1, inset, inset, inset, Math.max(inset, sheenBottomInsetPx));
+        return layer;
+    }
+
     private void animateScale(View v, float targetScale) {
         v.animate().cancel();
         v.animate()
@@ -2136,7 +2360,8 @@ public final class MainActivity extends Activity {
         mGreetingView.setText(greetingRes);
 
         Date now = cal.getTime();
-        mClockView.setText(mTimeFormat.format(now).toUpperCase(Locale.getDefault()));
+        SimpleDateFormat activeTimeFmt = PrefsStore.isClock24h(this) ? mTimeFormat24 : mTimeFormat12;
+        mClockView.setText(activeTimeFmt.format(now).toUpperCase(Locale.getDefault()));
         mDateView.setText(mDateFormat.format(now).toUpperCase(Locale.getDefault()));
     }
 
