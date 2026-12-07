@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -109,6 +111,12 @@ private enum class AnimationPreset(val label: String, val scaleLabel: String, va
     STOCK("Stock", "1.0x", "1.0"),
 }
 
+private enum class FireGlassWallpaper(val id: String, val label: String) {
+    TWILIGHT_LAKE("twilight_lake", "Twilight Lake"),
+    AURORA_NIGHT("aurora_night", "Aurora Night"),
+    OBSIDIAN("obsidian", "Obsidian"),
+}
+
 private data class TvHealthSnapshot(
     val ramUsedMb: Int = 0,
     val ramTotalMb: Int = 0,
@@ -144,6 +152,26 @@ private data class DriftCheckSnapshot(
 )
 
 private val SAFE_PACKAGE_RE = Regex("^[A-Za-z0-9_.]+$")
+private val SAFE_CONFIG_VALUE_RE = Regex("^[A-Za-z0-9_.,]+$")
+
+private val FireGlassAmazonBloat = listOf(
+    "com.amazon.alexashopping",
+    "com.amazon.ags.app",
+    "com.amazon.tahoe",
+    "com.amazon.amazonlive",
+    "com.amazon.tv.livetv",
+    "com.amazon.minitv.android.app",
+    "com.amazon.bueller.music",
+    "com.amazon.bueller.photos",
+    "com.amazon.imdb.tv.android.app",
+    "com.amazon.hedwig",
+    "com.amazon.tv.csapp",
+    "com.amazon.tv.support",
+    "com.amazon.tv.feedback",
+    "com.amazon.shoptv.client",
+    "com.amazon.diode",
+    "com.amazon.ftv.screensaver",
+)
 
 private val DriftBloatWatchlist = listOf(
     "com.google.android.tvlauncher",
@@ -336,6 +364,12 @@ fun PowerToolsScreen(
     var confirmInstallFireGlass by remember { mutableStateOf(false) }
     var confirmRemoveFireGlass by remember { mutableStateOf(false) }
     var fireGlassInstalled by remember { mutableStateOf<Boolean?>(null) }
+    var selectedWallpaper by remember { mutableStateOf(FireGlassWallpaper.TWILIGHT_LAKE) }
+    var showManageFireGlassApps by remember { mutableStateOf(false) }
+    var fireGlassApps by remember { mutableStateOf<List<String>?>(null) }
+    var fireGlassAppQuery by remember { mutableStateOf("") }
+    var fireGlassHiddenPkgs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fireGlassPinnedPkgs by remember { mutableStateOf<List<String>>(emptyList()) }
 
     // Remote state
     var keyboardText by remember { mutableStateOf("") }
@@ -876,10 +910,11 @@ fun PowerToolsScreen(
                     val grantRes = execRaw(s, "pm grant com.microponky.firehome android.permission.READ_LOGS", timeoutMs = 10_000L)
                     if (grantRes.exit != 0) error("READ_LOGS grant failed (exit ${grantRes.exit}): ${grantRes.stdout}")
 
-                    statusText = "Applying 0.5x snappy speed & launching FireGlass Home..."
-                    execRaw(s, "settings put global window_animation_scale 0.5", timeoutMs = 8_000L)
-                    execRaw(s, "settings put global transition_animation_scale 0.5", timeoutMs = 8_000L)
-                    execRaw(s, "settings put global animator_duration_scale 0.5", timeoutMs = 8_000L)
+                    statusText = "Applying 0x instant speed & launching FireGlass Home..."
+                    execRaw(s, "settings put global window_animation_scale 0.0", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global transition_animation_scale 0.0", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global animator_duration_scale 0.0", timeoutMs = 8_000L)
+                    animScales = readAnimationScales(s)
                     execRaw(s, "am start -n com.microponky.firehome/.MainActivity", timeoutMs = 10_000L)
                     fireGlassInstalled = true
                     statusText = "FireGlass Home installed & active! (Stock Fire TV backup saved)"
@@ -934,6 +969,7 @@ fun PowerToolsScreen(
                     execRaw(s, "settings put global window_animation_scale $restoreW", timeoutMs = 8_000L)
                     execRaw(s, "settings put global transition_animation_scale $restoreT", timeoutMs = 8_000L)
                     execRaw(s, "settings put global animator_duration_scale $restoreA", timeoutMs = 8_000L)
+                    animScales = readAnimationScales(s)
                     execRaw(s, "am start -n com.amazon.tv.launcher/.ui.HomeActivity_vNext", timeoutMs = 10_000L)
                     fireGlassInstalled = false
                     statusText = "FireGlass removed & stock Fire TV restored!"
@@ -941,6 +977,169 @@ fun PowerToolsScreen(
                 }
             } catch (t: Throwable) {
                 statusText = "Restore failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun sendFireGlassConfig(
+        extraKey: String,
+        extraValue: String,
+        progressMsg: String,
+        successMsg: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (busy) return
+        if (!SAFE_CONFIG_VALUE_RE.matches(extraKey) || !SAFE_CONFIG_VALUE_RE.matches(extraValue)) return
+        tapHaptic()
+        busy = true
+        statusText = progressMsg
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    execRaw(
+                        s,
+                        "am broadcast -n com.microponky.firehome/.ConfigReceiver -a com.microponky.firehome.ACTION_UPDATE_CONFIG --es $extraKey \"$extraValue\"",
+                        timeoutMs = 10_000L,
+                    )
+                    onSuccess()
+                    statusText = successMsg
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "FireGlass update failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun applyFireGlassWallpaper(wallpaper: FireGlassWallpaper) {
+        sendFireGlassConfig(
+            extraKey = "wallpaper",
+            extraValue = wallpaper.id,
+            progressMsg = "Setting FireGlass wallpaper to ${wallpaper.label}...",
+            successMsg = "FireGlass wallpaper set to ${wallpaper.label}",
+        ) {
+            selectedWallpaper = wallpaper
+        }
+    }
+
+    fun hideAmazonBloatInFireGlass() {
+        val csv = FireGlassAmazonBloat.joinToString(",")
+        sendFireGlassConfig(
+            extraKey = "add_hidden",
+            extraValue = csv,
+            progressMsg = "Hiding Amazon bloat in FireGlass Home...",
+            successMsg = "Amazon bloat hidden in FireGlass Home",
+        ) {
+            fireGlassHiddenPkgs = fireGlassHiddenPkgs + FireGlassAmazonBloat
+            fireGlassPinnedPkgs = fireGlassPinnedPkgs.filterNot { it in FireGlassAmazonBloat }
+        }
+    }
+
+    fun showAllHiddenInFireGlass() {
+        sendFireGlassConfig(
+            extraKey = "hidden",
+            extraValue = "__CLEAR__",
+            progressMsg = "Showing all hidden apps in FireGlass Home...",
+            successMsg = "All hidden apps restored in FireGlass Home",
+        ) {
+            fireGlassHiddenPkgs = emptySet()
+        }
+    }
+
+    fun loadFireGlassApps() {
+        if (busy) return
+        tapHaptic()
+        busy = true
+        statusText = "Loading TV apps for FireGlass..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    val out = execRaw(s, "pm list packages", timeoutMs = 15_000L).stdout
+                    val list = parsePackageList(out)
+                        .filter { SAFE_PACKAGE_RE.matches(it) && it != "com.microponky.firehome" }
+                        .distinct()
+                        .sortedBy { friendlyAppLabel(it).lowercase() }
+                    fireGlassApps = list
+                    statusText = "Loaded ${list.size} TV package(s) for FireGlass"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "App list failed: ${t.message ?: "error"}"
+                statusTone = StatusTone.DANGER
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun toggleFireGlassHide(pkg: String) {
+        if (!SAFE_PACKAGE_RE.matches(pkg)) return
+        val currentlyHidden = pkg in fireGlassHiddenPkgs
+        if (currentlyHidden) {
+            sendFireGlassConfig(
+                extraKey = "remove_hidden",
+                extraValue = pkg,
+                progressMsg = "Showing ${friendlyAppLabel(pkg)} in FireGlass...",
+                successMsg = "Shown ${friendlyAppLabel(pkg)} in FireGlass",
+            ) {
+                fireGlassHiddenPkgs = fireGlassHiddenPkgs - pkg
+            }
+        } else {
+            sendFireGlassConfig(
+                extraKey = "add_hidden",
+                extraValue = pkg,
+                progressMsg = "Hiding ${friendlyAppLabel(pkg)} in FireGlass...",
+                successMsg = "Hidden ${friendlyAppLabel(pkg)} in FireGlass",
+            ) {
+                fireGlassHiddenPkgs = fireGlassHiddenPkgs + pkg
+                fireGlassPinnedPkgs = fireGlassPinnedPkgs.filterNot { it == pkg }
+            }
+        }
+    }
+
+    fun toggleFireGlassPin(pkg: String) {
+        if (busy || !SAFE_PACKAGE_RE.matches(pkg)) return
+        val currentlyPinned = pkg in fireGlassPinnedPkgs
+        val nextPinned = if (currentlyPinned) {
+            fireGlassPinnedPkgs.filterNot { it == pkg }
+        } else {
+            (fireGlassPinnedPkgs + pkg).takeLast(6)
+        }
+        val payload = if (nextPinned.isEmpty()) "__CLEAR__" else nextPinned.joinToString(",")
+        tapHaptic()
+        busy = true
+        statusText = if (currentlyPinned) "Unpinning ${friendlyAppLabel(pkg)}..." else "Pinning ${friendlyAppLabel(pkg)} to FireGlass dock..."
+        statusTone = StatusTone.ACTIVE
+        scope.launch {
+            try {
+                withTvSession { s ->
+                    if (!currentlyPinned && pkg in fireGlassHiddenPkgs) {
+                        execRaw(
+                            s,
+                            "am broadcast -n com.microponky.firehome/.ConfigReceiver -a com.microponky.firehome.ACTION_UPDATE_CONFIG --es remove_hidden \"$pkg\"",
+                            timeoutMs = 10_000L,
+                        )
+                        fireGlassHiddenPkgs = fireGlassHiddenPkgs - pkg
+                    }
+                    execRaw(
+                        s,
+                        "am broadcast -n com.microponky.firehome/.ConfigReceiver -a com.microponky.firehome.ACTION_UPDATE_CONFIG --es pinned \"$payload\"",
+                        timeoutMs = 10_000L,
+                    )
+                    fireGlassPinnedPkgs = nextPinned
+                    statusText = if (currentlyPinned) "Unpinned ${friendlyAppLabel(pkg)}" else "Pinned ${friendlyAppLabel(pkg)} to FireGlass dock"
+                    statusTone = StatusTone.SUCCESS
+                }
+            } catch (t: Throwable) {
+                statusText = "Pin update failed: ${t.message ?: "error"}"
                 statusTone = StatusTone.DANGER
             } finally {
                 busy = false
@@ -971,7 +1170,7 @@ fun PowerToolsScreen(
             title = { Text("Backup & Install FireGlass Home?", style = CytTheme.type.titleLarge) },
             text = {
                 Text(
-                    "Saves a backup first, installs FireGlass Home (<60 KB), grants READ_LOGS, and sets 0.5x animations. Amazon's stock home screen is NEVER disabled or removed—if any step fails, it rolls back automatically.",
+                    "Saves a backup first, installs FireGlass Home (<60 KB), grants READ_LOGS, and sets 0x instant animations. Amazon's stock home screen is NEVER disabled or removed—if any step fails, it rolls back automatically.",
                     style = CytTheme.type.bodyMedium,
                 )
             },
@@ -1075,6 +1274,121 @@ fun PowerToolsScreen(
             dismissButton = {
                 TextButton(onClick = { confirmUninstallPkg = null }) {
                     Text("Cancel", color = c.textSecondary, style = CytTheme.type.labelLarge)
+                }
+            },
+        )
+    }
+
+    if (showManageFireGlassApps) {
+        val allPkgs = fireGlassApps
+        val q = fireGlassAppQuery.trim().lowercase()
+        val filteredPkgs = remember(allPkgs, q) {
+            if (allPkgs == null) emptyList()
+            else if (q.isEmpty()) allPkgs
+            else allPkgs.filter { pkg ->
+                pkg.lowercase().contains(q) || friendlyAppLabel(pkg).lowercase().contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showManageFireGlassApps = false },
+            containerColor = c.surface2,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textSecondary,
+            title = { Text("Manage FireGlass Apps", style = CytTheme.type.titleLarge) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (allPkgs == null) "Loading installed TV apps..."
+                            else "${filteredPkgs.size} app(s) · ${fireGlassPinnedPkgs.size}/6 pinned",
+                            color = c.textTertiary,
+                            style = CytTheme.type.bodySmall,
+                        )
+                        Text(
+                            "↻ Refresh",
+                            color = if (busy) c.textTertiary else c.accent,
+                            style = CytTheme.type.labelMedium,
+                            modifier = Modifier
+                                .clickable(enabled = !busy, role = Role.Button) { loadFireGlassApps() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = fireGlassAppQuery,
+                        onValueChange = { fireGlassAppQuery = it },
+                        placeholder = {
+                            Text(
+                                "Filter packages (e.g. amazon, prime)...",
+                                color = c.textTertiary,
+                                style = CytTheme.type.bodySmall,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CytTheme.shapes.small,
+                        textStyle = CytTheme.type.bodyMedium,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = c.textPrimary,
+                            unfocusedTextColor = c.textPrimary,
+                            focusedContainerColor = c.surface1,
+                            unfocusedContainerColor = c.surface1,
+                            focusedBorderColor = c.accent,
+                            unfocusedBorderColor = c.outlineStrong,
+                            cursorColor = c.accent,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    )
+                    when {
+                        allPkgs == null -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(120.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Spinner(size = 24.dp, color = c.accent)
+                            }
+                        }
+                        filteredPkgs.isEmpty() -> {
+                            Text(
+                                "No matching packages found.",
+                                color = c.textTertiary,
+                                style = CytTheme.type.bodyMedium,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 320.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(filteredPkgs, key = { it }) { pkg ->
+                                    FireGlassAppRow(
+                                        pkg = pkg,
+                                        isHidden = pkg in fireGlassHiddenPkgs,
+                                        isPinned = pkg in fireGlassPinnedPkgs,
+                                        enabled = !busy,
+                                        onToggleHide = { toggleFireGlassHide(pkg) },
+                                        onTogglePin = { toggleFireGlassPin(pkg) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showManageFireGlassApps = false }) {
+                    Text("Done", color = c.accent, style = CytTheme.type.labelLarge)
                 }
             },
         )
@@ -1266,13 +1580,19 @@ fun PowerToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     val lCode = h?.launcherCode
                     val lLabel = when {
+                        lCode == null && fireGlassInstalled == true -> "FireGlass Home: installed (Fire OS 5 ✓)"
                         lCode == null -> "TV Launcher: checking..."
                         lCode >= PinnedLauncher.VERSION_CODE -> "TV Launcher: v${h.launcherName ?: "?"} (latest ✓)"
                         else -> "TV Launcher: v${h.launcherName ?: "?"} (bundled latest: v${PinnedLauncher.VERSION_NAME})"
                     }
+                    val lColor = when {
+                        lCode == null && fireGlassInstalled == true -> c.success
+                        lCode != null && lCode >= PinnedLauncher.VERSION_CODE -> c.success
+                        else -> c.warning
+                    }
                     Text(
                         lLabel,
-                        color = if (lCode != null && lCode >= PinnedLauncher.VERSION_CODE) c.success else c.warning,
+                        color = lColor,
                         style = CytTheme.type.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1365,6 +1685,91 @@ fun PowerToolsScreen(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                    if (fireGlassInstalled == true) {
+                        Spacer(Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(c.outline),
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            "Customize FireGlass Home",
+                            color = c.textPrimary,
+                            style = CytTheme.type.labelLarge,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Wallpaper Theme",
+                            color = c.textTertiary,
+                            style = CytTheme.type.bodySmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FireGlassWallpaper.entries.forEach { wallpaper ->
+                                val selected = selectedWallpaper == wallpaper
+                                val shape = CytTheme.shapes.small
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(shape)
+                                        .glass(shape, if (selected) CytTheme.highlight else CytTheme.glass)
+                                        .clickable(enabled = !busy, role = Role.Button) {
+                                            applyFireGlassWallpaper(wallpaper)
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        wallpaper.label,
+                                        color = if (selected) c.accent else c.textPrimary,
+                                        style = CytTheme.type.labelMedium,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            GlassActionPill(
+                                label = "Hide Amazon Bloat",
+                                tint = c.onWarningContainer,
+                                fill = c.warningContainer,
+                                borderColor = c.warning.copy(alpha = 0.45f),
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                onClick = { hideAmazonBloatInFireGlass() },
+                            )
+                            GlassActionPill(
+                                label = "Show All Hidden",
+                                tint = c.accent,
+                                fill = c.surface2,
+                                borderColor = c.accent.copy(alpha = 0.45f),
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                onClick = { showAllHiddenInFireGlass() },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        SecondaryButton(
+                            text = "Manage Hidden Apps from Phone",
+                            enabled = !busy,
+                            onClick = {
+                                tapHaptic()
+                                showManageFireGlassApps = true
+                                if (fireGlassApps == null) loadFireGlassApps()
+                            },
+                        )
                     }
                 }
 
@@ -1871,5 +2276,67 @@ private fun GlassActionPill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun FireGlassAppRow(
+    pkg: String,
+    isHidden: Boolean,
+    isPinned: Boolean,
+    enabled: Boolean,
+    onToggleHide: () -> Unit,
+    onTogglePin: () -> Unit,
+) {
+    val c = CytTheme.colors
+    val shape = CytTheme.shapes.row
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.surface1, shape)
+            .border(1.dp, c.outline, shape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                friendlyAppLabel(pkg),
+                color = if (isHidden) c.textTertiary else c.textPrimary,
+                style = CytTheme.type.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                pkg,
+                color = c.textTertiary,
+                style = CytTheme.type.mono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CompactAppPill(
+                label = if (isHidden) "Show" else "Hide",
+                tint = if (isHidden) c.onSuccessContainer else c.onWarningContainer,
+                fill = if (isHidden) c.successContainer else c.warningContainer,
+                borderColor = (if (isHidden) c.success else c.warning).copy(alpha = 0.45f),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                onClick = onToggleHide,
+            )
+            CompactAppPill(
+                label = if (isPinned) "Pinned ✓" else "Pin",
+                tint = if (isPinned) c.onSuccessContainer else c.accent,
+                fill = if (isPinned) c.successContainer else c.surface2,
+                borderColor = (if (isPinned) c.success else c.accent).copy(alpha = 0.45f),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                onClick = onTogglePin,
+            )
+        }
     }
 }

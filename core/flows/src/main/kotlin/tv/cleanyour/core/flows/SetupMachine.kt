@@ -34,6 +34,7 @@ import tv.cleanyour.core.model.ConnectionState
 import tv.cleanyour.core.model.DebugState
 import tv.cleanyour.core.model.DeviceFacts
 import tv.cleanyour.core.model.Endpoint
+import tv.cleanyour.core.model.GroupDefault
 import tv.cleanyour.core.model.LauncherState
 import tv.cleanyour.core.model.Level
 import tv.cleanyour.core.model.Op
@@ -857,7 +858,25 @@ class SetupMachine(
         val saved = if (existing?.wizard != null) null else deps.homePrefs?.let { p -> attempt { p.load(s.tvId) }.getOrNull() }
         // look2: a saved choice in the new form is the look step's choice as it is (WizardDraft.look).
         val lookId = saved?.takeUnless { it.isNew }?.lookOn(deps.clock.today())
-        val draft = existing?.wizard ?: WizardDraft(step = 3, level = existing?.level ?: Level.SIMPLE, kept = emptySet(), extraOff = emptySet(),
+        // Fire OS 5 (SDK <= 22) blocks `pm disable-user` / `pm hide` on system packages without root.
+        // Auto-deselect default-disabled system packages on a fresh draft so the user never has to uncheck ~15 blocked rows manually.
+        val snap = snapshot
+        val groups = when (res) {
+            is ProfileResolution.Exact -> res.profile.groups
+            is ProfileResolution.BrandSureSet -> res.sureSet
+            is ProfileResolution.None -> emptyList()
+        }
+        val defaultKept = if (snap != null && (profile?.platform == Platform.FIRE_OS || FireOs.isFireOs(facts, snap)) && facts.sdk <= 22) {
+            groups.asSequence()
+                .filter { it.default == GroupDefault.DISABLE }
+                .flatMap { it.packages.asSequence() }
+                .map { it.name }
+                .filter { pkg -> snap.packages[pkg]?.system == true }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        val draft = existing?.wizard ?: WizardDraft(step = 3, level = existing?.level ?: Level.SIMPLE, kept = defaultKept, extraOff = emptySet(),
             dock = null, themeId = lookId, keepDebuggingOn = false, planId = null, updatedAtMs = now,
             columns = drafts.override(lookId, saved?.takeUnless { it.isNew }?.columns),
             picture = saved?.takeUnless { it.isNew }?.picture?.takeUnless { Looks.dated(lookId) },

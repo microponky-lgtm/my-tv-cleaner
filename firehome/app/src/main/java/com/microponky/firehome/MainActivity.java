@@ -1,8 +1,5 @@
 package com.microponky.firehome;
 
-import android.animation.ArgbEvaluator;
-import android.animation.ObjectAnimator;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
@@ -11,17 +8,21 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.StatFs;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
@@ -30,6 +31,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
@@ -50,13 +52,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FireGlass Home — Ultra-light (< 60 KB) pure-Java Apple-TV / Gathin-style clean glass launcher
- * built for Amazon Fire TV Stick 2nd Gen (Fire OS 5.2.9.5 / Android 5.1.1 / API 22 / 1 GB RAM).
+ * FireGlass Home v0.9.0 — Zero-lag 60fps pure-Java Gathin-grade glass launcher
+ * built for Amazon Fire TV Stick 2nd Gen (Fire OS 5.2.9.5 / API 22 / 1 GB RAM / Mali-450).
  */
 public final class MainActivity extends Activity {
 
-    private static final int GRID_COLUMNS = 5;
+    private static final int GRID_COLUMNS = 6;
     private static final long CLOCK_REFRESH_MS = 15000L;
+    private static final long FOCUS_ANIM_MS = 80L;
+    private static final float TILE_FOCUS_SCALE = 1.06f;
+    private static final float PILL_FOCUS_SCALE = 1.06f;
+    private static final long SETTINGS_WATCHER_PAUSE_MS = 6000L;
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
@@ -65,25 +71,33 @@ public final class MainActivity extends Activity {
     private final SimpleDateFormat mTimeFormat = new SimpleDateFormat("h:mm a", Locale.getDefault());
     private final SimpleDateFormat mDateFormat = new SimpleDateFormat("EEEE d MMMM", Locale.getDefault());
 
-    private View mAmbientGlowView;
+    private ImageView mWallpaperView;
     private ScrollView mScrollView;
     private TextView mGreetingView;
     private TextView mClockView;
-    private TextView mMetaView;
+    private TextView mDateView;
     private View mWifiDotView;
     private TextView mFocusedTitleView;
     private LinearLayout mDockRow;
     private GridLayout mAllAppsGrid;
 
-    private int mCurrentAccentColor = 0xFF3B82F6;
-    private ValueAnimator mGlowAnimator;
+    // Pre-allocated zero-GC drawables & shared outline provider (0 allocations on D-pad movement)
+    private GradientDrawable mTileBgDefault;
+    private GradientDrawable mTileOverlayFocused;
+    private GradientDrawable mPillBgUnfocused;
+    private GradientDrawable mPillBgFocused;
+    private GradientDrawable mWifiDotConnected;
+    private GradientDrawable mWifiDotDisconnected;
+    private ViewOutlineProvider mTileOutlineProvider;
+
+    private String mLoadedWallpaperTheme = null;
     private View mFirstDockTile;
     private boolean mReceiversRegistered = false;
 
     private final Runnable mClockTicker = new Runnable() {
         @Override
         public void run() {
-            updateClockAndStorage();
+            updateClock();
             mMainHandler.postDelayed(this, CLOCK_REFRESH_MS);
         }
     };
@@ -100,7 +114,7 @@ public final class MainActivity extends Activity {
             } else if (Intent.ACTION_TIME_TICK.equals(action)
                     || Intent.ACTION_TIME_CHANGED.equals(action)
                     || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
-                updateClockAndStorage();
+                updateClock();
             }
         }
     };
@@ -112,24 +126,48 @@ public final class MainActivity extends Activity {
         }
     };
 
+    private final BroadcastReceiver mConfigReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String desiredTheme = PrefsStore.getWallpaperTheme(MainActivity.this);
+            if (!desiredTheme.equals(mLoadedWallpaperTheme)) {
+                loadWallpaperAsync(desiredTheme);
+            }
+            reloadAppsAsync();
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        initSharedDrawables();
         buildUi();
-        updateClockAndStorage();
+        updateClock();
         updateWifiIndicator();
-        applyAmbientGlow(mCurrentAccentColor, false);
+        loadWallpaperAsync(PrefsStore.getWallpaperTheme(this));
         reloadAppsAsync();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        overridePendingTransition(0, 0);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        overridePendingTransition(0, 0);
         // Explicitly opening FireGlass Home resumes the triple-safe READ_LOGS watcher
         HomeWatcherService.resumeAndStart(this);
         registerLiveReceivers();
-        updateClockAndStorage();
+        updateClock();
         updateWifiIndicator();
+        String currentTheme = PrefsStore.getWallpaperTheme(this);
+        if (!currentTheme.equals(mLoadedWallpaperTheme)) {
+            loadWallpaperAsync(currentTheme);
+        }
         mMainHandler.removeCallbacks(mClockTicker);
         mMainHandler.postDelayed(mClockTicker, CLOCK_REFRESH_MS);
     }
@@ -144,9 +182,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mMainHandler.removeCallbacksAndMessages(null);
-        if (mGlowAnimator != null) {
-            mGlowAnimator.cancel();
-        }
         mBgExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -162,6 +197,31 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void initSharedDrawables() {
+        final float tileRadiusPx = dp(14);
+        mTileOutlineProvider = new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), tileRadiusPx);
+            }
+        };
+
+        mTileBgDefault = createGlassDrawable(0x660D1529, 0x2EFFFFFF, dp(1), tileRadiusPx);
+        mTileOverlayFocused = createGlassDrawable(0x00000000, 0xF5F0FAFF, dpFloat(2.5f), tileRadiusPx);
+
+        float pillRadiusPx = dp(18);
+        mPillBgUnfocused = createGlassDrawable(0x8A2778C6, 0x70BEE6FF, dp(1), pillRadiusPx);
+        mPillBgFocused = createGlassDrawable(0xD43A96EC, 0xF5FFFFFF, dp(2), pillRadiusPx);
+
+        mWifiDotConnected = new GradientDrawable();
+        mWifiDotConnected.setShape(GradientDrawable.OVAL);
+        mWifiDotConnected.setColor(0xFF34D399);
+
+        mWifiDotDisconnected = new GradientDrawable();
+        mWifiDotDisconnected.setShape(GradientDrawable.OVAL);
+        mWifiDotDisconnected.setColor(0xFFF87171);
+    }
+
     private void registerLiveReceivers() {
         if (mReceiversRegistered) {
             return;
@@ -172,17 +232,30 @@ public final class MainActivity extends Activity {
             sysFilter.addAction(Intent.ACTION_TIME_TICK);
             sysFilter.addAction(Intent.ACTION_TIME_CHANGED);
             sysFilter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
-            registerReceiver(mSystemReceiver, sysFilter);
+            registerReceiverCompat(mSystemReceiver, sysFilter, true);
 
             IntentFilter pkgFilter = new IntentFilter();
             pkgFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
             pkgFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
             pkgFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
             pkgFilter.addDataScheme("package");
-            registerReceiver(mPackageReceiver, pkgFilter);
+            registerReceiverCompat(mPackageReceiver, pkgFilter, true);
+
+            IntentFilter cfgFilter = new IntentFilter(ConfigReceiver.ACTION_CONFIG_CHANGED);
+            registerReceiverCompat(mConfigReceiver, cfgFilter, false);
+
             mReceiversRegistered = true;
         } catch (Exception ignored) {
             // Safe fallback if registration fails
+        }
+    }
+
+    private void registerReceiverCompat(BroadcastReceiver receiver, IntentFilter filter, boolean exported) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            int flags = exported ? Context.RECEIVER_EXPORTED : Context.RECEIVER_NOT_EXPORTED;
+            registerReceiver(receiver, filter, flags);
+        } else {
+            registerReceiver(receiver, filter);
         }
     }
 
@@ -193,9 +266,28 @@ public final class MainActivity extends Activity {
         try {
             unregisterReceiver(mSystemReceiver);
             unregisterReceiver(mPackageReceiver);
+            unregisterReceiver(mConfigReceiver);
         } catch (Exception ignored) {
         }
         mReceiversRegistered = false;
+    }
+
+    private void loadWallpaperAsync(final String theme) {
+        mBgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap bmp = WallpaperRenderer.getWallpaper(theme);
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing() && mWallpaperView != null && bmp != null && !bmp.isRecycled()) {
+                            mWallpaperView.setImageBitmap(bmp);
+                            mLoadedWallpaperTheme = PrefsStore.normalizeTheme(theme);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     private void buildUi() {
@@ -207,14 +299,13 @@ public final class MainActivity extends Activity {
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
-        // Layer 1: Soft radial ambient color glow at the top that cross-fades per focused app
-        mAmbientGlowView = new View(this);
-        FrameLayout.LayoutParams glowLp = new FrameLayout.LayoutParams(
+        // Layer 1: Single cached scenic 960x540 wallpaper, hardware-scaled (0 ms per D-pad press)
+        mWallpaperView = new ImageView(this);
+        mWallpaperView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(360));
-        glowLp.gravity = Gravity.TOP;
-        mAmbientGlowView.setLayoutParams(glowLp);
-        root.addView(mAmbientGlowView);
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        mWallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        root.addView(mWallpaperView);
 
         // Layer 2: Smooth scrollable content column
         mScrollView = new ScrollView(this);
@@ -232,18 +323,21 @@ public final class MainActivity extends Activity {
         content.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        content.setPadding(dp(48), dp(28), dp(48), dp(48));
+        content.setPadding(dp(44), dp(24), dp(44), dp(44));
         content.setClipChildren(false);
         content.setClipToPadding(false);
 
-        // Top Header: Greeting + Clock + Date/Storage on left; Wi-Fi + Settings pills on right
+        // Top Header: GOOD EVENING + single-line "8:49 PM | MONDAY 7 DECEMBER" on left;
+        // translucent sky-blue frosted glass Wi-Fi & Settings pills on right
         content.addView(buildHeaderRow());
 
-        // Hero spacer pushing focused title & frosted-glass dock into Gathin's signature position
+        // Hero spacer showcasing the Twilight Lake & Pine Forest above the dock
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int heroSpacerHeight = Math.max(dp(96), (int) (dm.heightPixels * 0.25f));
         View heroSpacer = new View(this);
         heroSpacer.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(96)));
+                heroSpacerHeight));
         content.addView(heroSpacer);
 
         // Center-left large focused app title + subtle menu hint
@@ -253,17 +347,17 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams titleRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleRowLp.bottomMargin = dp(14);
+        titleRowLp.bottomMargin = dp(12);
         titleRow.setLayoutParams(titleRowLp);
 
         mFocusedTitleView = new TextView(this);
         mFocusedTitleView.setText(getString(R.string.app_name));
         mFocusedTitleView.setTextColor(Color.WHITE);
-        mFocusedTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f);
+        mFocusedTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f);
         mFocusedTitleView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         mFocusedTitleView.setSingleLine(true);
         mFocusedTitleView.setEllipsize(TextUtils.TruncateAt.END);
-        mFocusedTitleView.setShadowLayer(8f, 0f, 2f, 0x66000000);
+        mFocusedTitleView.setShadowLayer(8f, 0f, 2f, 0x80000000);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         mFocusedTitleView.setLayoutParams(titleLp);
@@ -271,21 +365,22 @@ public final class MainActivity extends Activity {
 
         TextView hintView = new TextView(this);
         hintView.setText(getString(R.string.dock_hint));
-        hintView.setTextColor(0x66FFFFFF);
-        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        hintView.setPadding(dp(12), 0, dp(4), dp(6));
+        hintView.setTextColor(0x88FFFFFF);
+        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        hintView.setPadding(dp(12), 0, dp(4), dp(5));
+        hintView.setShadowLayer(4f, 0f, 1f, 0x66000000);
         titleRow.addView(hintView);
 
         content.addView(titleRow);
 
-        // Frosted-Glass Dock Bar holding top 6 pinned apps
+        // 6-column Frosted-Glass Dock Bar (26dp rounded capsule with specular top rim)
         FrameLayout dockContainer = new FrameLayout(this);
         LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         dockContainer.setLayoutParams(dockLp);
         dockContainer.setBackgroundResource(R.drawable.bg_dock);
-        dockContainer.setPadding(dp(16), dp(16), dp(16), dp(16));
+        dockContainer.setPadding(dp(14), dp(14), dp(14), dp(14));
         dockContainer.setClipChildren(false);
         dockContainer.setClipToPadding(false);
 
@@ -300,18 +395,19 @@ public final class MainActivity extends Activity {
         dockContainer.addView(mDockRow);
         content.addView(dockContainer);
 
-        // Below the Dock: All Apps section label + 5-column rounded-tile grid peeking below
+        // Below the Dock: All Apps section label + 6-column rounded-tile grid peeking cleanly
         TextView allAppsLabel = new TextView(this);
         allAppsLabel.setText(getString(R.string.section_all_apps));
-        allAppsLabel.setTextColor(0x73FFFFFF);
-        allAppsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        allAppsLabel.setTextColor(0x99FFFFFF);
+        allAppsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         allAppsLabel.setLetterSpacing(0.18f);
         allAppsLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        allAppsLabel.setShadowLayer(4f, 0f, 1f, 0x66000000);
         LinearLayout.LayoutParams allAppsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        allAppsLp.topMargin = dp(26);
-        allAppsLp.bottomMargin = dp(12);
+        allAppsLp.topMargin = dp(18);
+        allAppsLp.bottomMargin = dp(10);
         allAppsLp.leftMargin = dp(4);
         allAppsLabel.setLayoutParams(allAppsLp);
         content.addView(allAppsLabel);
@@ -341,44 +437,63 @@ public final class MainActivity extends Activity {
         header.setClipChildren(false);
         header.setClipToPadding(false);
 
-        // Left block: Greeting, Clock, Date + Storage
+        // Left block: GOOD EVENING on top, single-line "8:49 PM | MONDAY 7 DECEMBER" below
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
         leftCol.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         mGreetingView = new TextView(this);
-        mGreetingView.setTextColor(0x99FFFFFF);
-        mGreetingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        mGreetingView.setTextColor(0xCCFFFFFF);
+        mGreetingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         mGreetingView.setLetterSpacing(0.18f);
         mGreetingView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mGreetingView.setShadowLayer(4f, 0f, 1f, 0x66000000);
         leftCol.addView(mGreetingView);
+
+        LinearLayout clockLine = new LinearLayout(this);
+        clockLine.setOrientation(LinearLayout.HORIZONTAL);
+        clockLine.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clockLineLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        clockLineLp.topMargin = dp(2);
+        clockLine.setLayoutParams(clockLineLp);
 
         mClockView = new TextView(this);
         mClockView.setTextColor(Color.WHITE);
-        mClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f);
-        mClockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        LinearLayout.LayoutParams clockLp = new LinearLayout.LayoutParams(
+        mClockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
+        mClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mClockView.setSingleLine(true);
+        mClockView.setShadowLayer(6f, 0f, 2f, 0x70000000);
+        clockLine.addView(mClockView);
+
+        TextView divider = new TextView(this);
+        divider.setText("|");
+        divider.setTextColor(0x7AFFFFFF);
+        divider.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+        divider.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        clockLp.topMargin = dp(2);
-        mClockView.setLayoutParams(clockLp);
-        leftCol.addView(mClockView);
+        divLp.leftMargin = dp(10);
+        divLp.rightMargin = dp(10);
+        divider.setLayoutParams(divLp);
+        clockLine.addView(divider);
 
-        mMetaView = new TextView(this);
-        mMetaView.setTextColor(0xB3FFFFFF);
-        mMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        mMetaView.setLetterSpacing(0.08f);
-        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        metaLp.topMargin = dp(2);
-        mMetaView.setLayoutParams(metaLp);
-        leftCol.addView(mMetaView);
+        mDateView = new TextView(this);
+        mDateView.setTextColor(0xE6FFFFFF);
+        mDateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        mDateView.setLetterSpacing(0.08f);
+        mDateView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mDateView.setSingleLine(true);
+        mDateView.setShadowLayer(4f, 0f, 1f, 0x66000000);
+        clockLine.addView(mDateView);
 
+        leftCol.addView(clockLine);
         header.addView(leftCol);
 
-        // Right block: ONLY two sleek frosted-glass pills (Wi-Fi & Settings)
+        // Right block: Sleek translucent sky-blue frosted glass pills (Wi-Fi & Settings)
         LinearLayout rightRow = new LinearLayout(this);
         rightRow.setOrientation(LinearLayout.HORIZONTAL);
         rightRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -391,15 +506,15 @@ public final class MainActivity extends Activity {
         View wifiPill = buildStatusPill(true);
         LinearLayout.LayoutParams wifiLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(36));
-        wifiLp.rightMargin = dp(12);
+                dp(34));
+        wifiLp.rightMargin = dp(10);
         wifiPill.setLayoutParams(wifiLp);
         rightRow.addView(wifiPill);
 
         View settingsPill = buildStatusPill(false);
         settingsPill.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(36)));
+                dp(34)));
         rightRow.addView(settingsPill);
 
         header.addView(rightRow);
@@ -410,58 +525,50 @@ public final class MainActivity extends Activity {
         final LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(16), 0, dp(18), 0);
+        pill.setPadding(dp(14), 0, dp(16), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
-        pill.setBackground(createGlassDrawable(0x2B141B30, 0x28FFFFFF, 1, 18));
+        pill.setBackground(mPillBgUnfocused);
 
         if (isWifi) {
+            WifiIconView wifiIcon = new WifiIconView(this);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(16), dp(14));
+            iconLp.rightMargin = dp(6);
+            wifiIcon.setLayoutParams(iconLp);
+            pill.addView(wifiIcon);
+
             mWifiDotView = new View(this);
-            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
-            dotLp.rightMargin = dp(8);
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+            dotLp.rightMargin = dp(6);
             mWifiDotView.setLayoutParams(dotLp);
             pill.addView(mWifiDotView);
         } else {
-            TextView gear = new TextView(this);
-            gear.setText("\u2699");
-            gear.setTextColor(0xD9FFFFFF);
-            gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            GearIconView gearIcon = new GearIconView(this);
+            LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(15), dp(15));
             gearLp.rightMargin = dp(7);
-            gear.setLayoutParams(gearLp);
-            pill.addView(gear);
+            gearIcon.setLayoutParams(gearLp);
+            pill.addView(gearIcon);
         }
 
         TextView label = new TextView(this);
         label.setText(isWifi ? R.string.pill_wifi : R.string.pill_settings);
-        label.setTextColor(0xE6FFFFFF);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        label.setTextColor(Color.WHITE);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         pill.addView(label);
 
         pill.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                animateScale(v, hasFocus ? 1.08f : 1.0f);
-                v.setElevation(hasFocus ? dp(8) : 0f);
-                v.setBackground(createGlassDrawable(
-                        hasFocus ? 0x4D233054 : 0x2B141B30,
-                        hasFocus ? 0xE6FFFFFF : 0x28FFFFFF,
-                        hasFocus ? 2 : 1,
-                        18));
+                animateScale(v, hasFocus ? PILL_FOCUS_SCALE : 1.0f);
+                v.setBackground(hasFocus ? mPillBgFocused : mPillBgUnfocused);
             }
         });
 
         pill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (isWifi) {
-                    openSystemSettings(Settings.ACTION_WIFI_SETTINGS);
-                } else {
-                    openSystemSettings(Settings.ACTION_SETTINGS);
-                }
+                openSystemSettings(isWifi);
             }
         });
 
@@ -490,11 +597,12 @@ public final class MainActivity extends Activity {
         mAllAppsGrid.removeAllViews();
         mFirstDockTile = null;
 
+        int dockTileHeightPx = dp(82);
         int dockCount = loaded.dockApps.size();
         for (int i = 0; i < dockCount; i++) {
             AppEntry entry = loaded.dockApps.get(i);
             View tile = createTileView(entry, true);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(90), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dockTileHeightPx, 1f);
             lp.leftMargin = dp(6);
             lp.rightMargin = dp(6);
             tile.setLayoutParams(lp);
@@ -504,12 +612,12 @@ public final class MainActivity extends Activity {
             }
         }
 
-        // Compute clean 5-column tile width based on logical screen width
+        // Compute clean 6-column tile width matching 16:9 TV banners
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int usableWidthPx = dm.widthPixels - dp(96);
-        int tileMarginPx = dp(8);
-        int tileWidthPx = Math.max(dp(120), (usableWidthPx - (GRID_COLUMNS * 2 * tileMarginPx)) / GRID_COLUMNS);
-        int tileHeightPx = dp(90);
+        int usableWidthPx = dm.widthPixels - dp(88);
+        int tileMarginPx = dp(7);
+        int tileWidthPx = Math.max(dp(104), (usableWidthPx - (GRID_COLUMNS * 2 * tileMarginPx)) / GRID_COLUMNS);
+        int tileHeightPx = dp(82);
 
         int gridCount = loaded.gridApps.size();
         for (int i = 0; i < gridCount; i++) {
@@ -526,7 +634,7 @@ public final class MainActivity extends Activity {
         // Default focus onto the first dock tile on startup
         if (mFirstDockTile != null) {
             AppEntry first = loaded.dockApps.get(0);
-            updateFocusedHero(first, false);
+            updateFocusedHero(first);
             mFirstDockTile.requestFocus();
         } else if (mAllAppsGrid.getChildCount() > 0) {
             mAllAppsGrid.getChildAt(0).requestFocus();
@@ -537,9 +645,10 @@ public final class MainActivity extends Activity {
         final FrameLayout card = new FrameLayout(this);
         card.setFocusable(true);
         card.setClickable(true);
-        card.setClipChildren(true);
-        card.setClipToPadding(true);
-        card.setBackground(createTileBackground(entry, false));
+        card.setBackground(mTileBgDefault);
+        // Hardware-accelerated 14dp rounded clipping (API 21+, zero square banner overflow)
+        card.setOutlineProvider(mTileOutlineProvider);
+        card.setClipToOutline(true);
 
         if (entry.type == AppEntry.TYPE_FIRE_TV_HOME) {
             card.addView(buildSpecialTileContent("\u2302", entry.label, 0xFFF59E0B));
@@ -552,20 +661,19 @@ public final class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT));
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             iv.setImageDrawable(entry.icon);
-            iv.setPadding(dp(2), dp(2), dp(2), dp(2));
             card.addView(iv);
         } else {
             LinearLayout inner = new LinearLayout(this);
             inner.setOrientation(LinearLayout.VERTICAL);
             inner.setGravity(Gravity.CENTER);
-            inner.setPadding(dp(10), dp(8), dp(10), dp(8));
+            inner.setPadding(dp(8), dp(6), dp(8), dp(6));
             inner.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
 
             if (entry.icon != null) {
                 ImageView iv = new ImageView(this);
-                int iconSize = dp(isDock ? 46 : 42);
+                int iconSize = dp(isDock ? 42 : 38);
                 iv.setLayoutParams(new LinearLayout.LayoutParams(iconSize, iconSize));
                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 iv.setImageDrawable(entry.icon);
@@ -574,29 +682,37 @@ public final class MainActivity extends Activity {
 
             TextView name = new TextView(this);
             name.setText(entry.label);
-            name.setTextColor(0xD9FFFFFF);
-            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            name.setTextColor(0xE6FFFFFF);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             name.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            nameLp.topMargin = dp(6);
+            nameLp.topMargin = dp(5);
             name.setLayoutParams(nameLp);
             inner.addView(name);
 
             card.addView(inner);
         }
 
+        // Crisp 2.5dp bright white/ice focus border overlay — keeps banners razor-sharp, 0 allocations
+        final View focusOverlay = new View(this);
+        focusOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        focusOverlay.setBackground(mTileOverlayFocused);
+        focusOverlay.setVisibility(View.INVISIBLE);
+        card.addView(focusOverlay);
+
         card.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                animateScale(v, hasFocus ? 1.12f : 1.0f);
-                v.setElevation(hasFocus ? dp(14) : 0f);
-                v.setBackground(createTileBackground(entry, hasFocus));
+                animateScale(v, hasFocus ? TILE_FOCUS_SCALE : 1.0f);
+                focusOverlay.setVisibility(hasFocus ? View.VISIBLE : View.INVISIBLE);
                 if (hasFocus) {
-                    updateFocusedHero(entry, true);
+                    updateFocusedHero(entry);
                 }
             }
         });
@@ -634,7 +750,7 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.setPadding(dp(8), dp(6), dp(8), dp(6));
         box.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -642,14 +758,14 @@ public final class MainActivity extends Activity {
         TextView iconText = new TextView(this);
         iconText.setText(glyph);
         iconText.setTextColor(tint);
-        iconText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
+        iconText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
         iconText.setGravity(Gravity.CENTER);
         box.addView(iconText);
 
         TextView label = new TextView(this);
         label.setText(title);
         label.setTextColor(0xE6FFFFFF);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
@@ -657,7 +773,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(4);
+        lp.topMargin = dp(3);
         label.setLayoutParams(lp);
         box.addView(label);
 
@@ -666,7 +782,7 @@ public final class MainActivity extends Activity {
 
     private void launchEntry(AppEntry entry) {
         if (entry.type == AppEntry.TYPE_FIRE_TV_HOME) {
-            // Instant escape hatch: pause READ_LOGS watcher and open stock Fire TV Home
+            // Instant escape hatch: permanently pause READ_LOGS watcher and open stock Fire TV Home
             HomeWatcherService.pauseWatcher(this);
             try {
                 Intent stockHome = getPackageManager()
@@ -685,7 +801,7 @@ public final class MainActivity extends Activity {
         }
 
         if (entry.type == AppEntry.TYPE_SETTINGS) {
-            openSystemSettings(Settings.ACTION_SETTINGS);
+            openSystemSettings(false);
             return;
         }
 
@@ -737,9 +853,8 @@ public final class MainActivity extends Activity {
             actionIds.add(5);
         }
 
-        if (actions.isEmpty()) {
-            return;
-        }
+        actions.add(getString(R.string.action_wallpaper));
+        actionIds.add(6);
 
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle(entry.label)
@@ -773,118 +888,135 @@ public final class MainActivity extends Activity {
                             }
                             reloadAppsAsync();
                         } else if (id == 4) {
-                            try {
-                                Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                                info.setData(Uri.parse("package:" + entry.packageName));
-                                info.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                startActivity(info);
-                            } catch (Exception ignored) {
-                            }
+                            HomeWatcherService.pauseTemporarily(MainActivity.this, SETTINGS_WATCHER_PAUSE_MS);
+                            Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                            info.setData(Uri.parse("package:" + entry.packageName));
+                            tryStartActivity(info);
                         } else if (id == 5) {
                             Set<String> hiddenSet = PrefsStore.getHiddenPackages(MainActivity.this);
                             hiddenSet.clear();
                             PrefsStore.saveHiddenPackages(MainActivity.this, hiddenSet);
                             reloadAppsAsync();
+                        } else if (id == 6) {
+                            showWallpaperPickerDialog();
                         }
                     }
                 })
                 .show();
     }
 
-    private void openSystemSettings(String action) {
+    private void showWallpaperPickerDialog() {
+        final String[] themes = new String[] {
+                PrefsStore.THEME_TWILIGHT_LAKE,
+                PrefsStore.THEME_AURORA_NIGHT,
+                PrefsStore.THEME_OBSIDIAN
+        };
+        final String[] labels = new String[] {
+                getString(R.string.theme_twilight_lake),
+                getString(R.string.theme_aurora_night),
+                getString(R.string.theme_obsidian)
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(R.string.action_wallpaper)
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String chosen = themes[which];
+                        PrefsStore.saveWallpaperTheme(MainActivity.this, chosen);
+                        loadWallpaperAsync(chosen);
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * Opens Fire OS System Settings or Wi-Fi Settings safely by temporarily pausing
+     * HomeWatcherService (6000ms) BEFORE launch so com.amazon.tv.launcher HUD transitions
+     * never bounce back to FireGlass Home.
+     */
+    private void openSystemSettings(boolean isWifi) {
+        HomeWatcherService.pauseTemporarily(this, SETTINGS_WATCHER_PAUSE_MS);
+
+        if (isWifi) {
+            if (tryStartActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))) {
+                return;
+            }
+            if (tryStartActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS))) {
+                return;
+            }
+        }
+
+        // Settings launch fallback chain tuned for Fire OS 5 (API 22) + Android TV
+        if (tryStartActivity(new Intent(Settings.ACTION_SETTINGS))) {
+            return;
+        }
+        Intent amazonSettingsLaunch = null;
         try {
-            Intent intent = new Intent(action);
+            amazonSettingsLaunch = getPackageManager().getLaunchIntentForPackage("com.amazon.tv.settings");
+        } catch (Exception ignored) {
+        }
+        if (tryStartActivity(amazonSettingsLaunch)) {
+            return;
+        }
+        Intent hudIntent = new Intent();
+        hudIntent.setComponent(new ComponentName(
+                "com.amazon.tv.settings",
+                "com.amazon.tv.settings.hud.HudActivity"));
+        if (tryStartActivity(hudIntent)) {
+            return;
+        }
+        Intent allAppsSettings = new Intent();
+        allAppsSettings.setComponent(new ComponentName(
+                "com.amazon.tv.settings",
+                "com.amazon.tv.settings.tv.AllApplicationsSettingsActivity"));
+        if (tryStartActivity(allAppsSettings)) {
+            return;
+        }
+        if (tryStartActivity(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))) {
+            return;
+        }
+        Toast.makeText(this, R.string.toast_launch_failed, Toast.LENGTH_SHORT).show();
+    }
+
+    private boolean tryStartActivity(Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
-        } catch (Exception e) {
-            if (!Settings.ACTION_SETTINGS.equals(action)) {
-                openSystemSettings(Settings.ACTION_SETTINGS);
-            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
-    private void updateFocusedHero(AppEntry entry, boolean animate) {
-        if (mFocusedTitleView != null) {
+    private void updateFocusedHero(AppEntry entry) {
+        if (mFocusedTitleView != null && entry != null) {
             mFocusedTitleView.setText(entry.label);
         }
-        applyAmbientGlow(entry.accentColor, animate);
     }
 
-    private void applyAmbientGlow(int targetColor, boolean animate) {
-        if (mAmbientGlowView == null) {
-            return;
-        }
-        if (mGlowAnimator != null) {
-            mGlowAnimator.cancel();
-        }
-        if (!animate || targetColor == mCurrentAccentColor) {
-            mCurrentAccentColor = targetColor;
-            setRadialGlowColor(targetColor);
-            return;
-        }
-        final int startColor = mCurrentAccentColor;
-        mCurrentAccentColor = targetColor;
-        mGlowAnimator = ValueAnimator.ofObject(new ArgbEvaluator(), startColor, targetColor);
-        mGlowAnimator.setDuration(360L);
-        mGlowAnimator.setInterpolator(mDecelerate);
-        mGlowAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator animation) {
-                setRadialGlowColor((Integer) animation.getAnimatedValue());
-            }
-        });
-        mGlowAnimator.start();
-    }
-
-    private void setRadialGlowColor(int accentRgb) {
-        int r = Color.red(accentRgb);
-        int g = Color.green(accentRgb);
-        int b = Color.blue(accentRgb);
-        int center = Color.argb(92, r, g, b);
-        int mid = Color.argb(34, r, g, b);
-        int edge = Color.argb(0, r, g, b);
-
-        GradientDrawable gd = new GradientDrawable();
-        gd.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        gd.setGradientCenter(0.32f, 0.0f);
-        gd.setGradientRadius(dp(440));
-        gd.setColors(new int[] {center, mid, edge});
-        mAmbientGlowView.setBackground(gd);
-    }
-
-    private GradientDrawable createTileBackground(AppEntry entry, boolean focused) {
-        int r = Color.red(entry.accentColor);
-        int g = Color.green(entry.accentColor);
-        int b = Color.blue(entry.accentColor);
-
-        int fill = focused
-                ? Color.argb(82, Math.min(255, r / 3 + 22), Math.min(255, g / 3 + 26), Math.min(255, b / 3 + 42))
-                : Color.argb(64, 20, 27, 46);
-        int stroke = focused ? 0xE6FFFFFF : 0x22FFFFFF;
-        return createGlassDrawable(fill, stroke, focused ? 2 : 1, 16);
-    }
-
-    private GradientDrawable createGlassDrawable(int fillColor, int strokeColor, int strokeDp, int radiusDp) {
+    private GradientDrawable createGlassDrawable(int fillColor, int strokeColor, int strokePx, float radiusPx) {
         GradientDrawable gd = new GradientDrawable();
         gd.setShape(GradientDrawable.RECTANGLE);
         gd.setColor(fillColor);
-        gd.setCornerRadius(dp(radiusDp));
-        gd.setStroke(dp(strokeDp), strokeColor);
+        gd.setCornerRadius(radiusPx);
+        gd.setStroke(strokePx, strokeColor);
         return gd;
     }
 
     private void animateScale(View v, float targetScale) {
-        ObjectAnimator sx = ObjectAnimator.ofFloat(v, View.SCALE_X, targetScale);
-        ObjectAnimator sy = ObjectAnimator.ofFloat(v, View.SCALE_Y, targetScale);
-        sx.setDuration(150L);
-        sy.setDuration(150L);
-        sx.setInterpolator(mDecelerate);
-        sy.setInterpolator(mDecelerate);
-        sx.start();
-        sy.start();
+        v.animate().cancel();
+        v.animate()
+                .scaleX(targetScale)
+                .scaleY(targetScale)
+                .setDuration(FOCUS_ANIM_MS)
+                .setInterpolator(mDecelerate)
+                .start();
     }
 
-    private void updateClockAndStorage() {
+    private void updateClock() {
         Calendar cal = Calendar.getInstance();
         int hour = cal.get(Calendar.HOUR_OF_DAY);
         int greetingRes;
@@ -899,25 +1031,7 @@ public final class MainActivity extends Activity {
 
         Date now = cal.getTime();
         mClockView.setText(mTimeFormat.format(now).toUpperCase(Locale.getDefault()));
-
-        String dateStr = mDateFormat.format(now).toUpperCase(Locale.getDefault());
-        String freeStr = formatFreeDataStorage();
-        mMetaView.setText(dateStr + "  \u2022  " + freeStr);
-    }
-
-    private String formatFreeDataStorage() {
-        try {
-            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-            long availBytes = stat.getAvailableBytes();
-            double gb = availBytes / (1024.0 * 1024.0 * 1024.0);
-            if (gb >= 1.0) {
-                return String.format(Locale.US, "%.1f GB FREE", gb);
-            }
-            long mb = availBytes / (1024L * 1024L);
-            return mb + " MB FREE";
-        } catch (Exception e) {
-            return "STORAGE OK";
-        }
+        mDateView.setText(mDateFormat.format(now).toUpperCase(Locale.getDefault()));
     }
 
     @SuppressWarnings("deprecation")
@@ -935,13 +1049,103 @@ public final class MainActivity extends Activity {
         } catch (Exception ignored) {
             connected = false;
         }
-        GradientDrawable dot = new GradientDrawable();
-        dot.setShape(GradientDrawable.OVAL);
-        dot.setColor(connected ? 0xFF34D399 : 0xFFF87171);
-        mWifiDotView.setBackground(dot);
+        mWifiDotView.setBackground(connected ? mWifiDotConnected : mWifiDotDisconnected);
     }
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private int dpFloat(float value) {
+        return Math.max(1, Math.round(value * getResources().getDisplayMetrics().density));
+    }
+
+    /**
+     * Crisp hardware-drawn Wi-Fi arcs icon (zero font-glyph fallback bugs on Fire OS 5).
+     */
+    private static final class WifiIconView extends View {
+        private final Paint mStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF mArcRect = new RectF();
+
+        WifiIconView(Context context) {
+            super(context);
+            mStrokePaint.setColor(Color.WHITE);
+            mStrokePaint.setStyle(Paint.Style.STROKE);
+            mStrokePaint.setStrokeCap(Paint.Cap.ROUND);
+            mFillPaint.setColor(Color.WHITE);
+            mFillPaint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float cx = w * 0.5f;
+            float baseY = h * 0.86f;
+            float stroke = Math.max(1.5f, h * 0.11f);
+            mStrokePaint.setStrokeWidth(stroke);
+
+            // Outer arc
+            float r1 = h * 0.72f;
+            mArcRect.set(cx - r1, baseY - r1, cx + r1, baseY + r1);
+            canvas.drawArc(mArcRect, 225f, 90f, false, mStrokePaint);
+
+            // Middle arc
+            float r2 = h * 0.45f;
+            mArcRect.set(cx - r2, baseY - r2, cx + r2, baseY + r2);
+            canvas.drawArc(mArcRect, 225f, 90f, false, mStrokePaint);
+
+            // Bottom dot
+            canvas.drawCircle(cx, baseY - stroke * 0.4f, stroke * 0.72f, mFillPaint);
+        }
+    }
+
+    /**
+     * Crisp hardware-drawn Settings gear icon (zero unicode glyph inconsistencies on Fire OS 5).
+     */
+    private static final class GearIconView extends View {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        GearIconView(Context context) {
+            super(context);
+            mPaint.setColor(Color.WHITE);
+            mPaint.setStyle(Paint.Style.STROKE);
+            mPaint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float minDim = Math.min(w, h);
+            float ringR = minDim * 0.27f;
+            float innerTooth = minDim * 0.34f;
+            float outerTooth = minDim * 0.45f;
+
+            mPaint.setStrokeWidth(Math.max(1.6f, minDim * 0.13f));
+            canvas.drawCircle(cx, cy, ringR, mPaint);
+
+            mPaint.setStrokeWidth(Math.max(1.6f, minDim * 0.14f));
+            for (int i = 0; i < 8; i++) {
+                double angle = i * Math.PI / 4.0;
+                float cos = (float) Math.cos(angle);
+                float sin = (float) Math.sin(angle);
+                canvas.drawLine(
+                        cx + cos * innerTooth,
+                        cy + sin * innerTooth,
+                        cx + cos * outerTooth,
+                        cy + sin * outerTooth,
+                        mPaint);
+            }
+        }
     }
 }

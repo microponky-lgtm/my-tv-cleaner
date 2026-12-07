@@ -12,17 +12,20 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 /**
- * Triple-Safe READ_LOGS Home Watcher for Fire OS 5 (API 22):
- * 1. Verifies READ_LOGS via API-22-safe checkCallingOrSelfPermission; stops cleanly if ungranted.
- * 2. Respects explicit user pause (Fire TV Home escape hatch) in memory + SharedPreferences.
- * 3. Flushes stale logcat, watches ActivityManager for com.amazon.tv.launcher, and debounces >= 1200ms.
+ * Ultra-fast, Triple-Safe READ_LOGS Home Watcher for Fire OS 5 (API 22):
+ * 1. Never disables com.amazon.tv.launcher (zero root, zero brick risk).
+ * 2. Verifies READ_LOGS via API-22-safe checkCallingOrSelfPermission; stops cleanly if ungranted.
+ * 3. Respects permanent pause (Fire TV Home escape hatch) AND temporary pause (Settings / Wi-Fi).
+ * 4. Matches START u0 for com.amazon.tv.launcher immediately (before Amazon Home paints) with
+ *    350ms debounce and FLAG_ACTIVITY_NO_ANIMATION for instantaneous Home return.
  */
 public final class HomeWatcherService extends Service {
 
-    private static final long DEBOUNCE_MS = 1200L;
+    private static final long DEBOUNCE_MS = 350L;
     private static final String TARGET_STOCK_LAUNCHER = AppRepository.PKG_FIRE_TV_LAUNCHER;
 
     private static volatile boolean sPaused = false;
+    private static volatile long sTempPauseUntilElapsedMs = 0L;
 
     private volatile boolean mRunning = false;
     private volatile Process mLogcatProcess;
@@ -38,13 +41,33 @@ public final class HomeWatcherService extends Service {
         }
     }
 
+    /**
+     * Permanently pauses the watcher until the user opens FireGlass Home again.
+     * Used by the Fire TV Home escape-hatch tile.
+     */
     public static void pauseWatcher(Context context) {
         sPaused = true;
         PrefsStore.setWatcherPaused(context, true);
     }
 
+    /**
+     * Temporarily ignores com.amazon.tv.launcher events for durationMs without stopping
+     * the watcher thread. Used when opening Fire OS Settings / Wi-Fi / App Info so the
+     * watcher never yanks the user back to FireGlass Home while Settings initializes.
+     */
+    public static void pauseTemporarily(Context context, long durationMs) {
+        if (durationMs <= 0L) {
+            return;
+        }
+        long until = SystemClock.elapsedRealtime() + durationMs;
+        if (until > sTempPauseUntilElapsedMs) {
+            sTempPauseUntilElapsedMs = until;
+        }
+    }
+
     public static void resumeAndStart(Context context) {
         sPaused = false;
+        sTempPauseUntilElapsedMs = 0L;
         PrefsStore.setWatcherPaused(context, false);
         if (!hasReadLogsPermission(context)) {
             return;
@@ -90,7 +113,7 @@ public final class HomeWatcherService extends Service {
     }
 
     private void runLogcatLoop() {
-        // Flush stale entries so an old launcher resume does not trigger immediately
+        // Flush stale entries so an old launcher event does not trigger immediately
         try {
             Process flush = Runtime.getRuntime().exec(new String[] {"logcat", "-c"});
             flush.waitFor();
@@ -117,7 +140,7 @@ public final class HomeWatcherService extends Service {
             } catch (Exception ignored) {
                 // Back off briefly before retrying if logcat stream closed unexpectedly
                 if (mRunning && !sPaused) {
-                    SystemClock.sleep(1500L);
+                    SystemClock.sleep(1000L);
                 }
             } finally {
                 if (reader != null) {
@@ -141,9 +164,9 @@ public final class HomeWatcherService extends Service {
         if (line == null || !line.contains(TARGET_STOCK_LAUNCHER)) {
             return false;
         }
-        // Match ActivityManager resume/display/start events for Amazon Fire TV stock launcher
-        return line.contains("Displayed " + TARGET_STOCK_LAUNCHER)
-                || line.contains("START u0")
+        // Prioritize START u0 so intercept fires before Amazon Home even paints
+        return line.contains("START u0")
+                || line.contains("Displayed " + TARGET_STOCK_LAUNCHER)
                 || line.contains("Resumed")
                 || line.contains("topResumedActivityChanged");
     }
@@ -153,6 +176,9 @@ public final class HomeWatcherService extends Service {
             return;
         }
         long now = SystemClock.elapsedRealtime();
+        if (now < sTempPauseUntilElapsedMs) {
+            return;
+        }
         if (now - mLastTriggerElapsedMs < DEBOUNCE_MS) {
             return;
         }
@@ -162,7 +188,8 @@ public final class HomeWatcherService extends Service {
             Intent home = new Intent(this, MainActivity.class);
             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
             startActivity(home);
         } catch (Exception ignored) {
             // Never crash background watcher thread

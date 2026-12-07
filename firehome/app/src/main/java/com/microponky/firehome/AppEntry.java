@@ -3,7 +3,7 @@ package com.microponky.firehome;
 import android.graphics.drawable.Drawable;
 
 /**
- * Lightweight immutable-style model for a launcher tile (dock or all-apps grid).
+ * Lightweight immutable model for a launcher tile (dock or all-apps grid).
  */
 public final class AppEntry {
 

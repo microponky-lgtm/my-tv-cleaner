@@ -5,16 +5,14 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -22,8 +20,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Discovers installed Fire TV / Android apps, manages auto-prioritized dock defaults,
- * and extracts lightweight ambient accent colors for the clean glass glow layer.
+ * Discovers installed Fire TV / Android apps, applies clean label overrides,
+ * auto-hides noisy Amazon bloat tiles on first run (100% unhideable), and
+ * manages the auto-prioritized 6-app dock.
+ *
+ * Zero bitmap allocations during load for instant startup on 1 GB Fire OS 5.
  */
 public final class AppRepository {
 
@@ -44,9 +45,57 @@ public final class AppRepository {
             {"com.amazon.cloud9"}
     };
 
+    /**
+     * Clean label overrides for packages whose raw Fire OS activity labels are messy
+     * (e.g., "FireTV Player" -> "Prime Video").
+     */
+    private static final Map<String, String> LABEL_OVERRIDES = new HashMap<>();
+
+    /**
+     * Noisy Amazon bloat packages hidden by default on first run only.
+     * Fully unhideable anytime from phone or TV Menu.
+     */
+    private static final Set<String> DEFAULT_HIDDEN_PACKAGES = new HashSet<>(Arrays.asList(
+            "com.amazon.tahoe",
+            "com.amazon.live.shopping",
+            "com.amazon.tv.livetv",
+            "com.amazon.minitv",
+            "com.amazon.bueller.music",
+            "com.amazon.bueller.photos",
+            "com.amazon.alexa.shopping",
+            "com.amazon.ags.app",
+            "com.amazon.ssm",
+            "com.amazon.tv.support",
+            "com.amazon.tv.csapp",
+            "com.amazon.tv.screensaver",
+            "com.amazon.firetv.news",
+            "com.amazon.imdb.tv.android.app"
+    ));
+
+    /**
+     * Exact noisy labels (lowercase) matched for first-run default auto-hide.
+     */
+    private static final Set<String> DEFAULT_HIDDEN_LABELS = new HashSet<>(Arrays.asList(
+            "amazon kids",
+            "amazon live shopping",
+            "amazon minitv",
+            "amazon music",
+            "amazon photos",
+            "alexa shopping",
+            "amazon game center",
+            "fire tv feedback",
+            "system status monitor",
+            "screensaver",
+            "news"
+    ));
+
     private static final Map<String, Integer> CURATED_ACCENTS = new HashMap<>();
 
     static {
+        LABEL_OVERRIDES.put("com.amazon.avod", "Prime Video");
+        LABEL_OVERRIDES.put("com.amazon.avod.thirdpartyclient", "Prime Video");
+        LABEL_OVERRIDES.put("com.amazon.firebat", "Prime Video");
+
         CURATED_ACCENTS.put("com.amazon.avod", 0xFF00A8E1);
         CURATED_ACCENTS.put("com.amazon.avod.thirdpartyclient", 0xFF00A8E1);
         CURATED_ACCENTS.put("com.amazon.firebat", 0xFF00A8E1);
@@ -84,7 +133,6 @@ public final class AppRepository {
     public static LoadedApps load(Context context) {
         PackageManager pm = context.getPackageManager();
         String selfPkg = context.getPackageName();
-        Set<String> hidden = PrefsStore.getHiddenPackages(context);
 
         Map<String, AppEntry> discovered = new LinkedHashMap<>();
 
@@ -97,13 +145,38 @@ public final class AppRepository {
         // 3. Ensure Amazon Appstore is discoverable even when Fire OS hides its category
         ensurePackagePresent(pm, PKG_AMAZON_APPSTORE, context.getString(R.string.tile_appstore), discovered);
 
-        // Initialize default pinned dock apps once based on installed priority apps
+        // 4. First-run auto-hide of noisy Amazon bloat (only when hidden prefs not yet initialized)
+        Set<String> hidden;
+        boolean ranFirstTimeHideInit = false;
+        if (!PrefsStore.isHiddenInitialized(context)) {
+            hidden = buildInitialHiddenSet(context, discovered);
+            PrefsStore.saveHiddenPackages(context, hidden);
+            ranFirstTimeHideInit = true;
+        } else {
+            hidden = PrefsStore.getHiddenPackages(context);
+        }
+
+        // 5. Initialize default pinned dock apps once based on installed priority apps
         List<String> pinned;
         if (!PrefsStore.isPinnedInitialized(context)) {
             pinned = buildInitialPinnedList(discovered, hidden);
             PrefsStore.savePinnedPackages(context, pinned);
         } else {
             pinned = PrefsStore.getPinnedPackages(context);
+            // If upgrading from v0.8.0, prune newly default-hidden bloat from dock once
+            if (ranFirstTimeHideInit) {
+                boolean modified = false;
+                for (int i = pinned.size() - 1; i >= 0; i--) {
+                    if (hidden.contains(pinned.get(i))) {
+                        pinned.remove(i);
+                        modified = true;
+                    }
+                }
+                if (modified) {
+                    fillPinnedUpToMax(pinned, discovered, hidden);
+                    PrefsStore.savePinnedPackages(context, pinned);
+                }
+            }
         }
 
         // Partition into dock apps (up to 6) and remaining grid apps
@@ -167,18 +240,41 @@ public final class AppRepository {
         return new LoadedApps(dockApps, gridApps);
     }
 
+    private static Set<String> buildInitialHiddenSet(Context context, Map<String, AppEntry> discovered) {
+        Set<String> initial = new HashSet<>(PrefsStore.getHiddenPackages(context));
+        initial.addAll(DEFAULT_HIDDEN_PACKAGES);
+        for (AppEntry entry : discovered.values()) {
+            if (entry.label != null) {
+                String lowerLabel = entry.label.trim().toLowerCase(Locale.US);
+                if (DEFAULT_HIDDEN_LABELS.contains(lowerLabel)) {
+                    initial.add(entry.packageName);
+                }
+            }
+        }
+        return initial;
+    }
+
     private static List<String> buildInitialPinnedList(
             Map<String, AppEntry> discovered,
             Set<String> hidden) {
         List<String> result = new ArrayList<>();
+        fillPinnedUpToMax(result, discovered, hidden);
+        return result;
+    }
 
+    private static void fillPinnedUpToMax(
+            List<String> result,
+            Map<String, AppEntry> discovered,
+            Set<String> hidden) {
         // Match priority groups first
         for (String[] group : DOCK_PRIORITY_GROUPS) {
             if (result.size() >= PrefsStore.MAX_DOCK_APPS) {
                 break;
             }
             for (String candidate : group) {
-                if (discovered.containsKey(candidate) && !hidden.contains(candidate)) {
+                if (discovered.containsKey(candidate)
+                        && !hidden.contains(candidate)
+                        && !result.contains(candidate)) {
                     result.add(candidate);
                     break;
                 }
@@ -203,7 +299,6 @@ public final class AppRepository {
                 }
             }
         }
-        return result;
     }
 
     private static void queryIntent(
@@ -234,10 +329,7 @@ public final class AppRepository {
                 continue;
             }
             CharSequence rawLabel = ri.loadLabel(pm);
-            String label = rawLabel != null ? rawLabel.toString().trim() : pkg;
-            if (label.isEmpty()) {
-                label = pkg;
-            }
+            String label = resolveCleanLabel(pkg, rawLabel != null ? rawLabel.toString() : null);
 
             Drawable banner = null;
             try {
@@ -259,7 +351,7 @@ public final class AppRepository {
                 }
             }
 
-            int accent = resolveAccentColor(pkg, visual);
+            int accent = resolveAccentColor(pkg);
             out.put(pkg, new AppEntry(
                     pkg,
                     ri.activityInfo.name,
@@ -287,11 +379,12 @@ public final class AppRepository {
             }
             ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
             CharSequence cs = pm.getApplicationLabel(ai);
-            String label = (cs != null && cs.length() > 0) ? cs.toString().trim() : fallbackLabel;
+            String raw = (cs != null && cs.length() > 0) ? cs.toString() : fallbackLabel;
+            String label = resolveCleanLabel(pkg, raw);
             Drawable banner = pm.getApplicationBanner(ai);
             boolean isBanner = banner != null;
             Drawable visual = isBanner ? banner : pm.getApplicationIcon(ai);
-            int accent = resolveAccentColor(pkg, visual);
+            int accent = resolveAccentColor(pkg);
             String actName = launch.getComponent() != null ? launch.getComponent().getClassName() : null;
             out.put(pkg, new AppEntry(pkg, actName, label, visual, isBanner, accent, AppEntry.TYPE_APP));
         } catch (Exception ignored) {
@@ -299,7 +392,22 @@ public final class AppRepository {
         }
     }
 
-    private static int resolveAccentColor(String pkg, Drawable drawable) {
+    private static String resolveCleanLabel(String pkg, String rawLabel) {
+        String override = LABEL_OVERRIDES.get(pkg);
+        if (override != null) {
+            return override;
+        }
+        String label = rawLabel != null ? rawLabel.trim() : "";
+        if (label.isEmpty()) {
+            return pkg;
+        }
+        if ("FireTV Player".equalsIgnoreCase(label) || "Fire TV Player".equalsIgnoreCase(label)) {
+            return "Prime Video";
+        }
+        return label;
+    }
+
+    private static int resolveAccentColor(String pkg) {
         Integer curated = CURATED_ACCENTS.get(pkg);
         if (curated != null) {
             return curated;
@@ -317,78 +425,6 @@ public final class AppRepository {
         if (lower.contains("sonyliv")) {
             return 0xFF7C3AED;
         }
-        if (drawable == null) {
-            return 0xFF3B82F6;
-        }
-        return extractDominantColor(drawable);
-    }
-
-    /**
-     * Ultra-lightweight 16x16 pixel sampler to pick a vibrant accent color with minimal RAM/CPU.
-     */
-    private static int extractDominantColor(Drawable drawable) {
-        Bitmap bmp = null;
-        boolean created = false;
-        try {
-            if (drawable instanceof BitmapDrawable) {
-                Bitmap src = ((BitmapDrawable) drawable).getBitmap();
-                if (src != null && !src.isRecycled()) {
-                    bmp = Bitmap.createScaledBitmap(src, 16, 16, true);
-                    created = (bmp != src);
-                }
-            }
-            if (bmp == null) {
-                bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
-                created = true;
-                Canvas canvas = new Canvas(bmp);
-                drawable.setBounds(0, 0, 16, 16);
-                drawable.draw(canvas);
-            }
-
-            float[] hsv = new float[3];
-            long rSum = 0;
-            long gSum = 0;
-            long bSum = 0;
-            long weightSum = 0;
-
-            for (int y = 2; y < 14; y++) {
-                for (int x = 2; x < 14; x++) {
-                    int pixel = bmp.getPixel(x, y);
-                    int alpha = Color.alpha(pixel);
-                    if (alpha < 140) {
-                        continue;
-                    }
-                    Color.colorToHSV(pixel, hsv);
-                    // Skip near-black, near-white, or washed-out gray pixels
-                    if (hsv[2] < 0.22f || (hsv[1] < 0.18f && hsv[2] > 0.85f)) {
-                        continue;
-                    }
-                    int weight = (int) (1 + hsv[1] * 10);
-                    rSum += (long) Color.red(pixel) * weight;
-                    gSum += (long) Color.green(pixel) * weight;
-                    bSum += (long) Color.blue(pixel) * weight;
-                    weightSum += weight;
-                }
-            }
-
-            if (weightSum == 0) {
-                return 0xFF3B82F6;
-            }
-            int avg = Color.rgb(
-                    (int) (rSum / weightSum),
-                    (int) (gSum / weightSum),
-                    (int) (bSum / weightSum));
-            Color.colorToHSV(avg, hsv);
-            // Boost saturation/value slightly so the obsidian ambient glow feels rich
-            hsv[1] = Math.max(hsv[1], 0.55f);
-            hsv[2] = Math.max(hsv[2], 0.72f);
-            return Color.HSVToColor(hsv);
-        } catch (Exception ignored) {
-            return 0xFF3B82F6;
-        } finally {
-            if (created && bmp != null && !bmp.isRecycled()) {
-                bmp.recycle();
-            }
-        }
+        return 0xFF38BDF8;
     }
 }
