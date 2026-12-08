@@ -15,6 +15,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -40,6 +41,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
@@ -62,16 +64,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FireGlass Home v1.2.0 — Zero-lag 60fps pure-Java Gathin-grade liquid glass launcher
+ * FireGlass Home v1.3.0 — Zero-lag 60fps pure-Java Gathin-grade liquid glass launcher
  * built for Amazon Fire TV Stick 2nd Gen (Fire OS 5.2.9.5 / API 22 / 1 GB RAM / Mali-450).
  */
 public final class MainActivity extends Activity {
 
     private static final long CLOCK_REFRESH_MS = 15000L;
-    private static final long FOCUS_ANIM_MS = 260L;
+    private static final long FOCUS_ANIM_MS = 220L;
     private static final long TITLE_FADE_MS = 220L;
     private static final long OVERLAY_FADE_MS = 110L;
-    private static final float TILE_FOCUS_SCALE = 1.07f;
+    private static final float TILE_FOCUS_SCALE = 1.06f;
     private static final float PILL_FOCUS_SCALE = 1.06f;
     private static final float MENU_ROW_FOCUS_SCALE = 1.02f;
     private static final long SETTINGS_WATCHER_PAUSE_MS = 1500L;
@@ -124,7 +126,8 @@ public final class MainActivity extends Activity {
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
     private final DecelerateInterpolator mDecelerate = new DecelerateInterpolator();
-    private final OvershootInterpolator mOvershoot = new OvershootInterpolator(1.05f);
+    private final OvershootInterpolator mOvershoot = new OvershootInterpolator(0.9f);
+    private final OvershootInterpolator mGlideInterpolator = new OvershootInterpolator(0.75f);
 
     private final SimpleDateFormat mTimeFormat12 = new SimpleDateFormat("h:mm a", Locale.getDefault());
     private final SimpleDateFormat mTimeFormat24 = new SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -133,6 +136,14 @@ public final class MainActivity extends Activity {
     // Core layout views
     private ImageView mWallpaperView;
     private ScrollView mScrollView;
+    private FrameLayout mScrollStage;
+    private View mFocusMorphFrame;
+    private Drawable mFocusMorphTileBg;
+    private Drawable mFocusMorphPillBg;
+    private boolean mFocusMorphIsPill = false;
+    private int mFocusMorphW = 0;
+    private int mFocusMorphH = 0;
+    private final Rect mTempStageBounds = new Rect();
     private LinearLayout mHeroViewport;
     private TextView mGreetingView;
     private LinearLayout mClockLine;
@@ -346,25 +357,26 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Fresh dedicated 3-layer unclipped Glass-Morphing Focus Halo per tile (created once during view
-     * construction; zero allocations on D-pad move, zero shared-bounds mutation).
+     * Single luminous 3-layer Liquid-Glass Morphing Focus Frame drawable (transparent center so
+     * app artwork remains 100% crisp while the glowing sapphire + ice + white rim glides across
+     * Dock tiles, All Apps tiles, and Header Pills at locked 60fps on Mali-450).
      */
-    private LayerDrawable newTileFocusHaloDrawable() {
+    private LayerDrawable newFocusMorphDrawable(boolean isPill) {
         GradientDrawable outerHalo = new GradientDrawable();
         outerHalo.setShape(GradientDrawable.RECTANGLE);
-        outerHalo.setCornerRadius(dp(20));
-        outerHalo.setColor(0x4838BDF8);
-        outerHalo.setStroke(dp(1), 0x30BAE6FD);
+        outerHalo.setCornerRadius(isPill ? dp(22) : dp(20));
+        outerHalo.setColor(0x00000000);
+        outerHalo.setStroke(dp(3), 0x5638BDF8);
 
         GradientDrawable midBloom = new GradientDrawable();
         midBloom.setShape(GradientDrawable.RECTANGLE);
-        midBloom.setCornerRadius(dp(18));
+        midBloom.setCornerRadius(isPill ? dp(20) : dp(18));
         midBloom.setColor(0x00000000);
-        midBloom.setStroke(dp(2), 0x66E0F2FE);
+        midBloom.setStroke(dp(2), 0x7CE0F2FE);
 
         GradientDrawable crispRim = new GradientDrawable();
         crispRim.setShape(GradientDrawable.RECTANGLE);
-        crispRim.setCornerRadius(dp(17));
+        crispRim.setCornerRadius(isPill ? dp(19) : dp(17));
         crispRim.setColor(0x00000000);
         crispRim.setStroke(dpFloat(2.5f), 0xF8FFFFFF);
 
@@ -683,7 +695,35 @@ public final class MainActivity extends Activity {
 
         rootColumn.addView(gridSection);
 
-        mScrollView.addView(rootColumn);
+        // Stage wrapper holding rootColumn + single GPU-composited sliding liquid-glass focus frame
+        mScrollStage = new FrameLayout(this);
+        mScrollStage.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        mScrollStage.setClipChildren(false);
+        mScrollStage.setClipToPadding(false);
+        mScrollStage.addView(rootColumn);
+
+        mFocusMorphTileBg = newFocusMorphDrawable(false);
+        mFocusMorphPillBg = newFocusMorphDrawable(true);
+        mFocusMorphIsPill = false;
+        mFocusMorphW = dp(100);
+        mFocusMorphH = dp(100);
+
+        mFocusMorphFrame = new View(this);
+        mFocusMorphFrame.setFocusable(false);
+        mFocusMorphFrame.setClickable(false);
+        mFocusMorphFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mFocusMorphFrame.setBackground(mFocusMorphTileBg);
+        mFocusMorphFrame.setAlpha(0f);
+        mFocusMorphFrame.setTranslationZ(dp(10));
+        mFocusMorphFrame.setLayoutParams(new FrameLayout.LayoutParams(
+                mFocusMorphW,
+                mFocusMorphH,
+                Gravity.TOP | Gravity.LEFT));
+        mScrollStage.addView(mFocusMorphFrame);
+
+        mScrollView.addView(mScrollStage);
         root.addView(mScrollView);
 
         // Layer 3: Translucent Frosted-Glass Context Menu & Wallpaper/Widgets Overlay
@@ -833,6 +873,9 @@ public final class MainActivity extends Activity {
                 animateScale(v, hasFocus ? PILL_FOCUS_SCALE : 1.0f);
                 v.setBackground(hasFocus ? pillBgFocused : pillBgUnfocused);
                 v.setTranslationZ(hasFocus ? dp(4) : 0f);
+                if (hasFocus) {
+                    glideFocusFrameTo(v, true);
+                }
             }
         });
 
@@ -1276,8 +1319,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Two-layer unclipped Liquid Glass tile hierarchy:
-     * Outer FrameLayout (clipChildren=false, holds dedicated focusHaloView with alpha 0f -> 1f)
+     * Unclipped Liquid Glass tile hierarchy paired with the sliding mFocusMorphFrame:
+     * Outer FrameLayout (clipChildren=false, lifts smoothly 1.06x inside the gliding glass frame)
      *   -> Inner FrameLayout (margin=4dp, 16dp ViewOutlineProvider, clipToOutline=true,
      *      artwork + dedicated focus glassSheenView (alpha 0f -> 1f) + dedicated idleRim)
      */
@@ -1287,15 +1330,6 @@ public final class MainActivity extends Activity {
         tileWrapper.setClickable(true);
         tileWrapper.setClipChildren(false);
         tileWrapper.setClipToPadding(false);
-
-        // Layer 0: Unclipped Liquid Glass Focus Halo (dedicated per tile, 0 focus allocations)
-        final View focusHaloView = new View(this);
-        focusHaloView.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        focusHaloView.setBackground(newTileFocusHaloDrawable());
-        focusHaloView.setAlpha(0f);
-        tileWrapper.addView(focusHaloView);
 
         // Layer 1: Inner clipped 16dp artwork card inset by 4dp for unclipped halo glow
         FrameLayout innerCard = new FrameLayout(this);
@@ -1359,7 +1393,6 @@ public final class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.animate().cancel();
-                focusHaloView.animate().cancel();
                 glassSheenView.animate().cancel();
 
                 float targetScale = hasFocus ? TILE_FOCUS_SCALE : 1.0f;
@@ -1371,11 +1404,6 @@ public final class MainActivity extends Activity {
                         .setDuration(FOCUS_ANIM_MS)
                         .setInterpolator(hasFocus ? mOvershoot : mDecelerate)
                         .start();
-                focusHaloView.animate()
-                        .alpha(targetAlpha)
-                        .setDuration(FOCUS_ANIM_MS)
-                        .setInterpolator(mDecelerate)
-                        .start();
                 glassSheenView.animate()
                         .alpha(targetAlpha)
                         .setDuration(FOCUS_ANIM_MS)
@@ -1384,6 +1412,7 @@ public final class MainActivity extends Activity {
 
                 v.setTranslationZ(hasFocus ? dp(8) : 0f);
                 if (hasFocus) {
+                    glideFocusFrameTo(v, false);
                     updateFocusedHero(entry);
                     if (isDock) {
                         mLastFocusedDockIndex = index;
@@ -1563,6 +1592,109 @@ public final class MainActivity extends Activity {
         return Math.max(0, dockTop - dp(24));
     }
 
+    /**
+     * Computes exact layout bounds of target relative to mScrollStage (immune to scroll offset
+     * and active scale transforms so rapid D-pad navigation never drifts).
+     */
+    private boolean getBoundsInStage(View target, Rect out) {
+        if (target == null || mScrollStage == null || out == null) {
+            return false;
+        }
+        int w = target.getWidth();
+        int h = target.getHeight();
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        int x = 0;
+        int y = 0;
+        View current = target;
+        while (current != null && current != mScrollStage) {
+            x += current.getLeft();
+            y += current.getTop();
+            ViewParent parent = current.getParent();
+            if (!(parent instanceof View)) {
+                return false;
+            }
+            current = (View) parent;
+        }
+        if (current != mScrollStage) {
+            return false;
+        }
+        out.set(x, y, x + w, y + h);
+        return true;
+    }
+
+    /**
+     * Glides mFocusMorphFrame smoothly to wrap the focused tile or header pill.
+     * - Same-size moves (Dock -> Dock, Grid -> Grid): zero requestLayout(), pure GPU ViewPropertyAnimator.
+     * - Cross-zone moves (Dock <-> Grid <-> Header Pill): single LayoutParams resize + smooth glide.
+     */
+    private void glideFocusFrameTo(final View target, final boolean isPill) {
+        if (mFocusMorphFrame == null || target == null || mOverlayVisible) {
+            return;
+        }
+        if (!getBoundsInStage(target, mTempStageBounds)) {
+            target.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isFinishing() && !mOverlayVisible && target.hasFocus()) {
+                        glideFocusFrameTo(target, isPill);
+                    }
+                }
+            });
+            return;
+        }
+
+        int rawW = mTempStageBounds.width();
+        int rawH = mTempStageBounds.height();
+        float scale = isPill ? PILL_FOCUS_SCALE : TILE_FOCUS_SCALE;
+        int extraPad = isPill ? dp(6) : dp(2);
+        int targetW = Math.round(rawW * scale) + extraPad;
+        int targetH = Math.round(rawH * scale) + extraPad;
+        float targetX = mTempStageBounds.left - ((targetW - rawW) * 0.5f);
+        float targetY = mTempStageBounds.top - ((targetH - rawH) * 0.5f);
+
+        if (mFocusMorphIsPill != isPill) {
+            mFocusMorphIsPill = isPill;
+            mFocusMorphFrame.setBackground(isPill ? mFocusMorphPillBg : mFocusMorphTileBg);
+        }
+
+        if (mFocusMorphW != targetW || mFocusMorphH != targetH) {
+            mFocusMorphW = targetW;
+            mFocusMorphH = targetH;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mFocusMorphFrame.getLayoutParams();
+            lp.width = targetW;
+            lp.height = targetH;
+            mFocusMorphFrame.setLayoutParams(lp);
+        }
+
+        mFocusMorphFrame.animate().cancel();
+        if (mFocusMorphFrame.getAlpha() < 0.05f) {
+            mFocusMorphFrame.setTranslationX(targetX);
+            mFocusMorphFrame.setTranslationY(targetY);
+            mFocusMorphFrame.animate()
+                    .alpha(1f)
+                    .setDuration(160L)
+                    .setInterpolator(mDecelerate)
+                    .start();
+        } else {
+            mFocusMorphFrame.animate()
+                    .translationX(targetX)
+                    .translationY(targetY)
+                    .alpha(1f)
+                    .setDuration(FOCUS_ANIM_MS)
+                    .setInterpolator(mGlideInterpolator)
+                    .start();
+        }
+    }
+
+    private void hideFocusFrame() {
+        if (mFocusMorphFrame != null) {
+            mFocusMorphFrame.animate().cancel();
+            mFocusMorphFrame.setAlpha(0f);
+        }
+    }
+
     private void ensureGridTileVisible(View tile) {
         if (mScrollView == null || mHeroViewport == null || tile == null) {
             return;
@@ -1641,6 +1773,7 @@ public final class MainActivity extends Activity {
 
         renderContextMenuSheet(-1);
 
+        hideFocusFrame();
         mOverlayVisible = true;
         mOverlayRoot.setAlpha(0f);
         mOverlayRoot.setVisibility(View.VISIBLE);
@@ -1665,12 +1798,22 @@ public final class MainActivity extends Activity {
             mScrollView.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         }
 
+        View restoredTarget = null;
         if (mOverlayIsDock && mOverlayDockIndex >= 0 && mDockRow != null && mOverlayDockIndex < mDockRow.getChildCount()) {
             focusDockSlot(mOverlayDockIndex);
+            restoredTarget = mDockRow.getChildAt(clamp(mOverlayDockIndex, 0, mDockRow.getChildCount() - 1));
         } else if (mFocusBeforeOverlay != null && mFocusBeforeOverlay.isAttachedToWindow()) {
             mFocusBeforeOverlay.requestFocus();
+            restoredTarget = mFocusBeforeOverlay;
         } else {
             focusDockSlot(mLastFocusedDockIndex);
+            if (mDockRow != null && mDockRow.getChildCount() > 0) {
+                restoredTarget = mDockRow.getChildAt(clamp(mLastFocusedDockIndex, 0, mDockRow.getChildCount() - 1));
+            }
+        }
+        if (restoredTarget != null) {
+            boolean isPill = (restoredTarget == mWifiPill || restoredTarget == mSettingsPill);
+            glideFocusFrameTo(restoredTarget, isPill);
         }
         mFocusBeforeOverlay = null;
     }

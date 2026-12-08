@@ -16,7 +16,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -27,12 +26,15 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.TranslateAnimation;
-import android.view.animation.AccelerateDecelerateInterpolator;
-import android.view.animation.Animation;
-import android.view.animation.AlphaAnimation;
 import android.view.WindowManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
+import android.view.animation.AnimationSet;
+import android.view.animation.ScaleAnimation;
+import android.view.animation.TranslateAnimation;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -40,7 +42,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 /**
- * FireGlass Home v1.2.0 — 3-Layer Zero-Delay, Zero-Flash Home Watcher Service
+ * FireGlass Home v1.3.0 — 3-Layer Zero-Delay, Zero-Flash Home Watcher Service
  * engineered for Fire OS 5.2.9.5 (API 22 / 196 MB free RAM) through Android 14 (API 34).
  *
  * Layer 1 (LMK Immunity): Runs as a silent foreground service (startForeground(1001, ...))
@@ -53,12 +55,13 @@ import java.io.InputStreamReader;
  *   - Secondary instant trigger: ACTION_CLOSE_SYSTEM_DIALOGS (reason="homekey").
  *   - Fallback (READ_LOGS not granted): 200ms UsageStatsManager.queryEvents() polling on a daemon
  *     thread checking MOVE_TO_FOREGROUND for com.amazon.tv.launcher.
- * Layer 3 (Instant <150ms Branded Zero-Flash Glass Curtain):
- *   - Immediately attaches a fullscreen non-focusable, non-touchable obsidian-indigo gradient
- *     curtain with a centered frosted glass "FireGlass Home" pill via WindowManager
- *     (TYPE_APPLICATION_OVERLAY on API 26+, TYPE_SYSTEM_ALERT on API 22) with a guaranteed
- *     6000 ms failsafe timeout and instant dismissCurtain() from MainActivity.
- *   - Launches MainActivity immediately via PendingIntent.send() with AlarmManager.setExact fallback.
+ * Layer 3 (Instant <150ms 100% Opaque Branded Zero-Flash Curtain):
+ *   - Immediately attaches a fullscreen non-focusable, non-touchable PixelFormat.OPAQUE
+ *     obsidian-midnight gradient curtain with a subtle radial sapphire glow, breathing FireGlass
+ *     PNG emblem (R.mipmap.ic_launcher), crisp unclipped "FireGlass" + "HOME" typography, and
+ *     an animated cyan-indigo liquid-glass wave bar via WindowManager (TYPE_APPLICATION_OVERLAY
+ *     on API 26+, TYPE_SYSTEM_ALERT on API 22), with an 8000ms failsafe timeout and instant
+ *     dismissCurtain() from MainActivity that also cancels all pending retry waves.
  */
 public final class HomeWatcherService extends Service {
 
@@ -67,7 +70,7 @@ public final class HomeWatcherService extends Service {
     private static final String CHANNEL_NAME = "FireGlass Home Watcher";
 
     private static final long DEBOUNCE_MS = 400L;
-    private static final long CURTAIN_FAILSAFE_MS = 7500L;
+    private static final long CURTAIN_FAILSAFE_MS = 8000L;
     private static final long USAGE_POLL_INTERVAL_MS = 200L;
     private static final int REQ_CODE_HOME = 1001;
 
@@ -181,9 +184,9 @@ public final class HomeWatcherService extends Service {
     }
 
     /**
-     * Immediately removes the obsidian-indigo branded glass curtain overlay.
-     * Called from MainActivity.onResume() and MainActivity.onNewIntent(),
-     * as well as the guaranteed 6000 ms failsafe timeout.
+     * Immediately removes the obsidian-midnight branded curtain overlay and cancels
+     * all pending retry waves. Called from MainActivity.onResume() and MainActivity.onNewIntent(),
+     * as well as the guaranteed 8000 ms failsafe timeout.
      */
     public static void dismissCurtain() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -217,18 +220,22 @@ public final class HomeWatcherService extends Service {
         }
     }
 
+    private static void cancelPendingRetryWavesLocked() {
+        if (sPendingRetryEarly != null) {
+            sMainHandler.removeCallbacks(sPendingRetryEarly);
+            sPendingRetryEarly = null;
+        }
+        if (sPendingRetryPostLock != null) {
+            sMainHandler.removeCallbacks(sPendingRetryPostLock);
+            sPendingRetryPostLock = null;
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static void attachCurtainOnMainThread(Context appCtx) {
         synchronized (sCurtainLock) {
             sMainHandler.removeCallbacks(sCurtainFailsafe);
-            if (sPendingRetryEarly != null) {
-                sMainHandler.removeCallbacks(sPendingRetryEarly);
-                sPendingRetryEarly = null;
-            }
-            if (sPendingRetryPostLock != null) {
-                sMainHandler.removeCallbacks(sPendingRetryPostLock);
-                sPendingRetryPostLock = null;
-            }
+            cancelPendingRetryWavesLocked();
             if (sCurtainView != null) {
                 sMainHandler.postDelayed(sCurtainFailsafe, CURTAIN_FAILSAFE_MS);
                 return;
@@ -240,87 +247,137 @@ public final class HomeWatcherService extends Service {
                 }
 
                 float density = appCtx.getResources().getDisplayMetrics().density;
-                int dp1 = Math.max(1, Math.round(1f * density));
-                int dp8 = Math.round(8f * density);
-                int dp10 = Math.round(10f * density);
-                int dp12 = Math.round(12f * density);
+                int dp6 = Math.round(6f * density);
+                int dp14 = Math.round(14f * density);
+                int dp18 = Math.round(18f * density);
                 int dp24 = Math.round(24f * density);
-                int dp26 = Math.round(26f * density);
+                int dp64 = Math.round(64f * density);
+                int dp240 = Math.round(240f * density);
 
                 // 100% OPAQUE obsidian-midnight backdrop — blocks 100% of Amazon ad bleed-through
                 FrameLayout curtain = new FrameLayout(appCtx);
                 GradientDrawable bg = new GradientDrawable(
                         GradientDrawable.Orientation.TL_BR,
-                        new int[] {0xFF0B132B, 0xFF070B1A, 0xFF03050D});
+                        new int[] {0xFF0A1128, 0xFF060A1A, 0xFF03050D});
                 curtain.setBackground(bg);
 
-                // Minimal, clean Apple-TV-style centered typography (zero boxy button look)
+                // Subtle centered radial sapphire glow behind the FireGlass emblem
+                View radialGlow = new View(appCtx);
+                GradientDrawable glowDrawable = new GradientDrawable();
+                glowDrawable.setShape(GradientDrawable.OVAL);
+                glowDrawable.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+                glowDrawable.setGradientRadius(dp240 * 0.5f);
+                glowDrawable.setColors(new int[] {0x4438BDF8, 0x1A1E3A8A, 0x0003050D});
+                radialGlow.setBackground(glowDrawable);
+                FrameLayout.LayoutParams glowLp = new FrameLayout.LayoutParams(dp240, dp240, Gravity.CENTER);
+                curtain.addView(radialGlow, glowLp);
+
+                // Centered emblem + crisp unclipped typography + animated cyan-indigo wave bar
                 LinearLayout centerBox = new LinearLayout(appCtx);
                 centerBox.setOrientation(LinearLayout.VERTICAL);
                 centerBox.setGravity(Gravity.CENTER_HORIZONTAL);
+                centerBox.setClipChildren(false);
+                centerBox.setClipToPadding(false);
 
+                // Breathing FireGlass PNG logo (64dp x 64dp)
+                ImageView emblemView = new ImageView(appCtx);
+                emblemView.setImageResource(R.mipmap.ic_launcher);
+                emblemView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                LinearLayout.LayoutParams emblemLp = new LinearLayout.LayoutParams(dp64, dp64);
+                emblemLp.gravity = Gravity.CENTER_HORIZONTAL;
+                emblemView.setLayoutParams(emblemLp);
+                centerBox.addView(emblemView);
+
+                AccelerateDecelerateInterpolator smoothEase = new AccelerateDecelerateInterpolator();
+
+                AlphaAnimation emblemAlpha = new AlphaAnimation(0.80f, 1.0f);
+                emblemAlpha.setDuration(900L);
+                emblemAlpha.setRepeatCount(Animation.INFINITE);
+                emblemAlpha.setRepeatMode(Animation.REVERSE);
+                emblemAlpha.setInterpolator(smoothEase);
+
+                ScaleAnimation emblemScale = new ScaleAnimation(
+                        0.96f, 1.04f,
+                        0.96f, 1.04f,
+                        Animation.RELATIVE_TO_SELF, 0.5f,
+                        Animation.RELATIVE_TO_SELF, 0.5f);
+                emblemScale.setDuration(900L);
+                emblemScale.setRepeatCount(Animation.INFINITE);
+                emblemScale.setRepeatMode(Animation.REVERSE);
+                emblemScale.setInterpolator(smoothEase);
+
+                AnimationSet emblemPulse = new AnimationSet(false);
+                emblemPulse.addAnimation(emblemAlpha);
+                emblemPulse.addAnimation(emblemScale);
+                emblemView.startAnimation(emblemPulse);
+
+                // Crisp unclipped "FireGlass" — default letter tracking (avoids API 22 WRAP_CONTENT clipping)
                 TextView brandLabel = new TextView(appCtx);
                 brandLabel.setText("FireGlass");
-                brandLabel.setTextColor(0xF0FFFFFF);
-                brandLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
-                brandLabel.setLetterSpacing(0.14f);
+                brandLabel.setTextColor(0xF5FFFFFF);
+                brandLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
                 brandLabel.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+                brandLabel.setGravity(Gravity.CENTER_HORIZONTAL);
+                brandLabel.setPadding(dp24, 0, dp24, 0);
                 brandLabel.setSingleLine(true);
+                LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                brandLp.gravity = Gravity.CENTER_HORIZONTAL;
+                brandLp.topMargin = dp14;
+                brandLabel.setLayoutParams(brandLp);
                 centerBox.addView(brandLabel);
 
+                // Clean unclipped "HOME" sub-label
                 TextView subLabel = new TextView(appCtx);
                 subLabel.setText("HOME");
-                subLabel.setTextColor(0x7093C5FD);
+                subLabel.setTextColor(0x8093C5FD);
                 subLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-                subLabel.setLetterSpacing(0.32f);
                 subLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                subLabel.setGravity(Gravity.CENTER_HORIZONTAL);
+                subLabel.setPadding(dp24, 0, dp24, 0);
                 subLabel.setSingleLine(true);
                 LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
-                subLp.topMargin = dp8;
+                subLp.gravity = Gravity.CENTER_HORIZONTAL;
+                subLp.topMargin = dp6;
                 subLabel.setLayoutParams(subLp);
                 centerBox.addView(subLabel);
 
-                // Subtle animated liquid-glass shimmer progress bar under "HOME"
-                int trackW = Math.round(112f * density);
+                // Animated sliding cyan-indigo liquid-glass wave bar (132dp x 3dp)
+                int trackW = Math.round(132f * density);
                 int trackH = Math.max(2, Math.round(3f * density));
-                int barW = Math.round(42f * density);
+                int barW = Math.round(52f * density);
 
-                FrameLayout shimmerTrack = new FrameLayout(appCtx);
+                FrameLayout waveTrack = new FrameLayout(appCtx);
                 GradientDrawable trackBg = new GradientDrawable();
                 trackBg.setShape(GradientDrawable.RECTANGLE);
                 trackBg.setColor(0x24FFFFFF);
                 trackBg.setCornerRadius(trackH);
-                shimmerTrack.setBackground(trackBg);
+                waveTrack.setBackground(trackBg);
                 LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(trackW, trackH);
-                trackLp.topMargin = Math.round(18f * density);
-                shimmerTrack.setLayoutParams(trackLp);
+                trackLp.gravity = Gravity.CENTER_HORIZONTAL;
+                trackLp.topMargin = dp18;
+                waveTrack.setLayoutParams(trackLp);
 
-                View shimmerBar = new View(appCtx);
+                View waveBar = new View(appCtx);
                 GradientDrawable barBg = new GradientDrawable(
                         GradientDrawable.Orientation.LEFT_RIGHT,
-                        new int[] {0x0038BDF8, 0xFF7DD3FC, 0x0038BDF8});
+                        new int[] {0x0038BDF8, 0xFF7DD3FC, 0xFF818CF8, 0x0038BDF8});
                 barBg.setCornerRadius(trackH);
-                shimmerBar.setBackground(barBg);
-                shimmerBar.setLayoutParams(new FrameLayout.LayoutParams(barW, trackH));
-                shimmerTrack.addView(shimmerBar);
+                waveBar.setBackground(barBg);
+                waveBar.setLayoutParams(new FrameLayout.LayoutParams(barW, trackH));
+                waveTrack.addView(waveBar);
 
                 TranslateAnimation slide = new TranslateAnimation(-barW, trackW, 0f, 0f);
                 slide.setDuration(900L);
                 slide.setRepeatCount(Animation.INFINITE);
                 slide.setRepeatMode(Animation.RESTART);
-                slide.setInterpolator(new AccelerateDecelerateInterpolator());
-                shimmerBar.startAnimation(slide);
+                slide.setInterpolator(smoothEase);
+                waveBar.startAnimation(slide);
 
-                AlphaAnimation breathe = new AlphaAnimation(0.72f, 1.0f);
-                breathe.setDuration(850L);
-                breathe.setRepeatCount(Animation.INFINITE);
-                breathe.setRepeatMode(Animation.REVERSE);
-                breathe.setInterpolator(new AccelerateDecelerateInterpolator());
-                brandLabel.startAnimation(breathe);
-
-                centerBox.addView(shimmerTrack);
+                centerBox.addView(waveTrack);
 
                 FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -358,11 +415,13 @@ public final class HomeWatcherService extends Service {
     private static void removeCurtainOnMainThread() {
         synchronized (sCurtainLock) {
             sMainHandler.removeCallbacks(sCurtainFailsafe);
+            cancelPendingRetryWavesLocked();
             View curtain = sCurtainView;
             WindowManager wm = sCurtainWindowManager;
             sCurtainView = null;
             sCurtainWindowManager = null;
             if (curtain != null && wm != null) {
+                clearAnimationsRecursive(curtain);
                 try {
                     wm.removeViewImmediate(curtain);
                 } catch (Exception e) {
@@ -371,6 +430,19 @@ public final class HomeWatcherService extends Service {
                     } catch (Exception ignored) {
                     }
                 }
+            }
+        }
+    }
+
+    private static void clearAnimationsRecursive(View view) {
+        if (view == null) {
+            return;
+        }
+        view.clearAnimation();
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                clearAnimationsRecursive(vg.getChildAt(i));
             }
         }
     }
@@ -631,9 +703,10 @@ public final class HomeWatcherService extends Service {
 
     /**
      * Shared debounced trigger across all detection layers:
-     * 1. Immediately raises the non-focusable, non-touchable obsidian-indigo branded glass curtain (<150ms)
+     * 1. Immediately raises the non-focusable, non-touchable 100% opaque branded curtain (<150ms)
      *    to mask any stock Fire TV Home flash.
-     * 2. Launches MainActivity via PendingIntent.send() with AlarmManager.setExact fallback.
+     * 2. Launches MainActivity via PendingIntent.send() with surgical +250ms & +5050ms waves
+     *    and AlarmManager.setExact fallback.
      */
     private void triggerInstantHomeReturn() {
         synchronized (mTriggerLock) {
@@ -650,7 +723,7 @@ public final class HomeWatcherService extends Service {
             mLastTriggerElapsedMs = now;
         }
 
-        // Layer 3: Instant branded zero-flash glass curtain
+        // Layer 3: Instant 100% opaque branded zero-flash curtain
         showCurtain(this);
 
         Intent homeIntent = new Intent(this, MainActivity.class);
@@ -670,22 +743,29 @@ public final class HomeWatcherService extends Service {
             if (pi != null) {
                 pi.send();
                 // Surgical follow-up waves: +250ms (instant if unblocked) & +5050ms (exact millisecond
-                // Fire OS 5.2.9.5 stopAppSwitches() 5s lock expires). Auto-canceled on MainActivity.onResume().
+                // Fire OS 5.2.9.5 stopAppSwitches() 5s lock expires). Auto-canceled on dismissCurtain().
                 final PendingIntent retryPi = pi;
                 synchronized (sCurtainLock) {
-                    if (sPendingRetryEarly != null) sMainHandler.removeCallbacks(sPendingRetryEarly);
-                    if (sPendingRetryPostLock != null) sMainHandler.removeCallbacks(sPendingRetryPostLock);
+                    cancelPendingRetryWavesLocked();
                     sPendingRetryEarly = new Runnable() {
-                        @Override public void run() {
+                        @Override
+                        public void run() {
                             if (sCurtainView != null && !sPaused) {
-                                try { retryPi.send(); } catch (Exception ignored2) {}
+                                try {
+                                    retryPi.send();
+                                } catch (Exception ignored2) {
+                                }
                             }
                         }
                     };
                     sPendingRetryPostLock = new Runnable() {
-                        @Override public void run() {
+                        @Override
+                        public void run() {
                             if (sCurtainView != null && !sPaused) {
-                                try { retryPi.send(); } catch (Exception ignored3) {}
+                                try {
+                                    retryPi.send();
+                                } catch (Exception ignored3) {
+                                }
                             }
                         }
                     };

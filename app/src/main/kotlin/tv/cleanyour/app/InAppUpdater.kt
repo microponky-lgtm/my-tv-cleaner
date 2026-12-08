@@ -387,6 +387,51 @@ object InAppUpdater {
     }
 }
 
+private val MARKDOWN_HEADING_RE = Regex("^#{1,6}\\s+")
+private val MARKDOWN_BULLET_RE = Regex("^\\s*[-*]\\s+")
+private val MARKDOWN_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+private val VERIFICATION_FOOTER_RE = Regex("^(?:#{1,6}\\s*)?Verification\\b.*", RegexOption.IGNORE_CASE)
+private val SHA256_LINE_RE = Regex("^(?:[-*]\\s*)?(?:\\*\\*)?SHA-256\\b.*", RegexOption.IGNORE_CASE)
+
+fun formatReleaseNotes(raw: String): String {
+    val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+    val out = mutableListOf<String>()
+    var previousBlank = true
+
+    for (rawLine in normalized.lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (VERIFICATION_FOOTER_RE.matches(trimmed) || SHA256_LINE_RE.matches(trimmed)) {
+            break
+        }
+        if (trimmed.isEmpty()) {
+            if (!previousBlank && out.isNotEmpty()) {
+                out.add("")
+                previousBlank = true
+            }
+            continue
+        }
+
+        val line = trimmed
+            .replace(MARKDOWN_HEADING_RE, "")
+            .replace(MARKDOWN_BULLET_RE, "• ")
+            .replace(MARKDOWN_LINK_RE, "$1")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .trim()
+
+        if (line.isNotEmpty()) {
+            out.add(line)
+            previousBlank = false
+        }
+    }
+
+    while (out.isNotEmpty() && out.last().isEmpty()) {
+        out.removeAt(out.lastIndex)
+    }
+    return out.joinToString("\n").ifBlank { "Bug fixes and improvements." }
+}
+
 private fun formatMegabytes(bytes: Long): String {
     if (bytes <= 0L) return "0.0 MB"
     return String.format(Locale.US, "%.1f MB", bytes.toDouble() / (1024.0 * 1024.0))
@@ -474,7 +519,7 @@ fun InAppUpdateDialog(
                                 .verticalScroll(rememberScrollState()),
                         ) {
                             Text(
-                                text = release.releaseNotes,
+                                text = formatReleaseNotes(release.releaseNotes),
                                 style = CytTheme.type.bodyMedium,
                                 color = c.textPrimary,
                             )

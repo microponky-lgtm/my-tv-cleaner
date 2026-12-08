@@ -12,7 +12,7 @@ import java.util.Set;
 /**
  * Minimal SharedPreferences persistence for pinned dock apps, hidden apps,
  * 6 curated wallpaper themes, individual adjustable widgets, dock columns (4/5/6),
- * and HomeWatcherService pause state.
+ * HomeWatcherService pause state, and single-fire-per-reboot boot tracking.
  */
 public final class PrefsStore {
 
@@ -47,6 +47,8 @@ public final class PrefsStore {
     private static final String KEY_WIDGET_STORAGE = "widget_storage";
     private static final String KEY_DOCK_COLUMNS = "dock_columns";
     private static final String KEY_WATCHER_PAUSED = "watcher_paused";
+    private static final String KEY_LAST_BOOT_ELAPSED_CHECK = "last_boot_elapsed_check";
+    private static final String KEY_LAST_BOOT_EPOCH_MS = "last_boot_epoch_ms";
 
     private PrefsStore() {
     }
@@ -272,6 +274,21 @@ public final class PrefsStore {
     public static void setWatcherPaused(Context context, boolean paused) {
         prefs(context).edit()
                 .putBoolean(KEY_WATCHER_PAUSED, paused)
+                .apply();
+    }
+
+    public static long getLastBootElapsedCheck(Context context) {
+        return prefs(context).getLong(KEY_LAST_BOOT_ELAPSED_CHECK, -1L);
+    }
+
+    public static long getLastBootEpochMs(Context context) {
+        return prefs(context).getLong(KEY_LAST_BOOT_EPOCH_MS, -1L);
+    }
+
+    public static void recordBootLaunch(Context context, long elapsedRealtimeMs, long bootEpochMs) {
+        prefs(context).edit()
+                .putLong(KEY_LAST_BOOT_ELAPSED_CHECK, elapsedRealtimeMs)
+                .putLong(KEY_LAST_BOOT_EPOCH_MS, bootEpochMs)
                 .apply();
     }
 }

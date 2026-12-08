@@ -2,6 +2,13 @@
 
 All notable changes to **My TV Cleaner** (`com.microponky.tvcleaner`) and bundled **FireGlass Home** (`com.microponky.firehome`).
 
+## [1.3.0] - 2026-12-08
+### Added & Polished
+- **True Sliding Liquid-Glass Focus Morphing Frame:** Added a floating Gathin-style liquid-glass focus frame that glides smoothly with spring physics and specular edge glow across the dock, All Apps grid, and header pills.
+- **Early-Boot Auto-Start:** Launches FireGlass Home 60–120 seconds faster after a Fire Stick reboot by hooking early boot and network-ready triggers ahead of the delayed stock `BOOT_COMPLETED` broadcast.
+- **Premium Unclipped Animated FireGlass Loading Curtain:** Fixed right-edge typography clipping on the transition curtain and upgraded it with a smooth breathing `"FireGlass"` logo pulse and a fluid cyan liquid-glass wave bar.
+- **Clean Formatted In-App Changelog Popup & Auto-Changelog Public Releases:** Added `formatReleaseNotes()` to strip raw Markdown syntax and the redundant `Verification / SHA-256` footer from the in-app update dialog, paired with automatic `CHANGELOG.md` extraction in `promote-release.yml` so every GitHub Release and in-app popup shows real version release notes automatically.
+
 ## [1.2.2] - 2026-12-08
 ### Polished
 - **Real PNG Fire TV App Icon & 320×180 Leanback Banner:** Replaced vector XML icon/banner (which Fire OS 5 / API 22 rendered blank in My Apps) with supersampled obsidian-indigo liquid-glass PNG mipmaps (`mdpi`–`xxxhdpi`) and a 320×180 `ic_banner.png`.
