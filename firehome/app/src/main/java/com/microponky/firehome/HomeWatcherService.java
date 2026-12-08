@@ -439,7 +439,7 @@ public final class HomeWatcherService extends Service {
             builder.setPriority(Notification.PRIORITY_MIN);
         }
 
-        builder.setSmallIcon(R.drawable.ic_launcher)
+        builder.setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(getString(R.string.watcher_notif_title))
                 .setContentText(getString(R.string.watcher_notif_text))
                 .setOngoing(true)
