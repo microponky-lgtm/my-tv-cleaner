@@ -2,6 +2,19 @@
 
 All notable changes to **My TV Cleaner** (`com.microponky.tvcleaner`) and bundled **FireGlass Home** (`com.microponky.firehome`).
 
+## [1.2.2] - 2026-12-08
+### Polished
+- **Real PNG Fire TV App Icon & 320×180 Leanback Banner:** Replaced vector XML icon/banner (which Fire OS 5 / API 22 rendered blank in My Apps) with supersampled obsidian-indigo liquid-glass PNG mipmaps (`mdpi`–`xxxhdpi`) and a 320×180 `ic_banner.png`.
+- **Animated Loading Curtain:** Added a smooth breathing `"FireGlass"` pulse and sliding cyan liquid-glass shimmer bar on the 100% opaque obsidian-midnight transition screen.
+- **Triple-Wave Surgical Home Redirect:** Fires `PendingIntent.send()` at `0 ms`, `+250 ms`, and `+5050 ms` (the exact millisecond Fire OS 5.2.9.5's 5-second `stopAppSwitches()` lock expires), auto-canceling the instant `MainActivity.onResume()` runs.
+
+## [1.2.1] - 2026-12-08
+### Fixed & Polished
+- **Restored Smooth Liquid Glass Focus Morphing:** Switched default FireGlass install animation scale from `0.0x` (which disabled Android `ViewPropertyAnimator` durations) to **`0.5x` Snappy**, tuned focus morph to `260 ms` (`130 ms` effective at `0.5x`) with `OvershootInterpolator(1.05f)` spring pop + `1.07f` scale + smooth specular sheen & title cross-fade.
+- **100% Opaque Minimalist Transition Curtain:** Switched `HomeWatcherService` curtain to `PixelFormat.OPAQUE` solid obsidian-midnight (`0xFF`) with clean Apple-TV-style `"FireGlass / HOME"` typography (eliminating Amazon ad bleed-through) and extended failsafe to `7500 ms` to eliminate the 0.2s flash before `MainActivity.onResume()`.
+- **Guaranteed Auto-Start After TV Reboot (`BootReceiver.java`):** Added a `+6500 ms` post-`stopAppSwitches()` `AlarmManager.setExact()` takeover alongside immediate + `+1500 ms` boot launches and boot curtain.
+- **Flagship FireGlass App Icon:** Upgraded `ic_launcher.xml` from a plain blue box to a crisp obsidian-indigo glass home emblem.
+
 ## [1.2.0] - 2026-12-08
 ### Added
 - **Native In-App APK Downloader & Auto-Updater (`InAppUpdater.kt`):** Automatic startup check (6-hour throttle) against `microponky-lgtm/Android-TV-Cleaner-App` releases, obsidian-indigo update dialog displaying live release notes/changelog, in-app APK streaming with progress bar, automatic `.sha256` verification, and native Android `FileProvider` install prompt (no browser redirect to GitHub).

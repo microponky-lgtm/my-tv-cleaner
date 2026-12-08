@@ -956,10 +956,10 @@ fun PowerToolsScreen(
                         execRaw(s, "appops set com.microponky.firehome SYSTEM_ALERT_WINDOW allow", timeoutMs = 8_000L)
                     }
 
-                    statusText = "Applying 0x instant speed & launching FireGlass Home..."
-                    execRaw(s, "settings put global window_animation_scale 0.0", timeoutMs = 8_000L)
-                    execRaw(s, "settings put global transition_animation_scale 0.0", timeoutMs = 8_000L)
-                    execRaw(s, "settings put global animator_duration_scale 0.0", timeoutMs = 8_000L)
+                    statusText = "Applying 0.5x snappy speed & launching FireGlass Home..."
+                    execRaw(s, "settings put global window_animation_scale 0.5", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global transition_animation_scale 0.5", timeoutMs = 8_000L)
+                    execRaw(s, "settings put global animator_duration_scale 0.5", timeoutMs = 8_000L)
                     animScales = readAnimationScales(s)
                     execRaw(s, "am start -n com.microponky.firehome/.MainActivity", timeoutMs = 10_000L)
                     fireGlassInstalled = true
@@ -1263,7 +1263,7 @@ fun PowerToolsScreen(
             title = { Text("Backup & Install FireGlass Home?", style = CytTheme.type.titleLarge) },
             text = {
                 Text(
-                    "Saves a backup first, installs FireGlass Home (<60 KB), grants READ_LOGS, and sets 0x instant animations. Amazon's stock home screen is NEVER disabled or removed—if any step fails, it rolls back automatically.",
+                    "Saves a backup first, installs FireGlass Home (<60 KB), grants READ_LOGS, and sets 0.5x snappy animations. Amazon's stock home screen is NEVER disabled or removed—if any step fails, it rolls back automatically.",
                     style = CytTheme.type.bodyMedium,
                 )
             },
@@ -1710,7 +1710,7 @@ fun PowerToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     val lCode = h?.launcherCode
                     val lLabel = when {
-                        isFireOs5 && fireGlassInstalled == true -> "FireGlass Home v1.2.0 (Active ✓)"
+                        isFireOs5 && fireGlassInstalled == true -> "FireGlass Home v1.2.2 (Active ✓)"
                         isFireOs5 -> "Fire OS · Stock Home"
                         lCode == null -> "TV Launcher: checking..."
                         lCode >= PinnedLauncher.VERSION_CODE -> "TV Launcher: v${h.launcherName ?: "?"} (latest ✓)"

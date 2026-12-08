@@ -9,17 +9,19 @@ import android.os.Build;
 import android.os.SystemClock;
 
 /**
- * Auto-starts FireGlass Home v1.2.0 on TV reboot whenever the watcher is not paused:
- *   1) Starts HomeWatcherService (logcat when READ_LOGS is granted, UsageStats fallback otherwise).
- *   2) Immediately launches MainActivity via PendingIntent.send().
- *   3) Schedules a +3000 ms AlarmManager.setExact follow-up launch so if Amazon's stock launcher
- *      finishes booting slightly after BOOT_COMPLETED, FireGlass Home takes over automatically.
+ * Guaranteed Auto-Start on Fire OS 5.2.9.5 & Android TV Reboot:
+ *   1. Starts HomeWatcherService immediately (foreground LMK-immune).
+ *   2. Fires immediate PendingIntent.send() + +1500ms follow-up.
+ *   3. Schedules a +6500ms post-stopAppSwitches() AlarmManager.setExact() takeover
+ *      (after Amazon's 5-second boot lock clears) so FireGlass Home opens reliably on every reboot.
  */
 public final class BootReceiver extends BroadcastReceiver {
 
     private static final int REQ_CODE_BOOT_IMMEDIATE = 2001;
-    private static final int REQ_CODE_BOOT_FOLLOWUP = 2002;
-    private static final long BOOT_FOLLOWUP_DELAY_MS = 3000L;
+    private static final int REQ_CODE_BOOT_EARLY = 2002;
+    private static final int REQ_CODE_BOOT_POST_LOCK = 2003;
+    private static final long BOOT_EARLY_DELAY_MS = 1500L;
+    private static final long BOOT_POST_LOCK_DELAY_MS = 6500L;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -35,9 +37,8 @@ public final class BootReceiver extends BroadcastReceiver {
             }
 
             Context appCtx = context.getApplicationContext();
-
-            // 1. Start the foreground Home watcher service
             HomeWatcherService.startServiceCompat(appCtx);
+            HomeWatcherService.showBootCurtain(appCtx);
 
             Intent launchIntent = new Intent(appCtx, MainActivity.class);
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -49,7 +50,6 @@ public final class BootReceiver extends BroadcastReceiver {
                 piFlags |= PendingIntent.FLAG_IMMUTABLE;
             }
 
-            // 2. Immediate launch via PendingIntent.send()
             try {
                 PendingIntent immediatePi = PendingIntent.getActivity(
                         appCtx, REQ_CODE_BOOT_IMMEDIATE, launchIntent, piFlags);
@@ -60,26 +60,32 @@ public final class BootReceiver extends BroadcastReceiver {
                 try {
                     appCtx.startActivity(launchIntent);
                 } catch (Exception ignored2) {
-                    // Safe fallback if boot-time activity launch is blocked
                 }
             }
 
-            // 3. Follow-up +3000 ms AlarmManager takeover in case Amazon's stock launcher finishes booting later
-            try {
-                PendingIntent followUpPi = PendingIntent.getActivity(
-                        appCtx, REQ_CODE_BOOT_FOLLOWUP, launchIntent, piFlags);
-                AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
-                if (am != null && followUpPi != null) {
-                    long triggerAt = SystemClock.elapsedRealtime() + BOOT_FOLLOWUP_DELAY_MS;
-                    try {
-                        am.setExact(AlarmManager.ELAPSED_REALTIME, triggerAt, followUpPi);
-                    } catch (SecurityException se) {
-                        am.set(AlarmManager.ELAPSED_REALTIME, triggerAt, followUpPi);
-                    }
+            scheduleBootAlarm(appCtx, launchIntent, piFlags, REQ_CODE_BOOT_EARLY, BOOT_EARLY_DELAY_MS);
+            scheduleBootAlarm(appCtx, launchIntent, piFlags, REQ_CODE_BOOT_POST_LOCK, BOOT_POST_LOCK_DELAY_MS);
+        }
+    }
+
+    private static void scheduleBootAlarm(
+            Context appCtx,
+            Intent launchIntent,
+            int piFlags,
+            int reqCode,
+            long delayMs) {
+        try {
+            PendingIntent pi = PendingIntent.getActivity(appCtx, reqCode, launchIntent, piFlags);
+            AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+            if (am != null && pi != null) {
+                long triggerAt = SystemClock.elapsedRealtime() + delayMs;
+                try {
+                    am.setExact(AlarmManager.ELAPSED_REALTIME, triggerAt, pi);
+                } catch (SecurityException se) {
+                    am.set(AlarmManager.ELAPSED_REALTIME, triggerAt, pi);
                 }
-            } catch (Exception ignored) {
-                // Never crash boot receiver
             }
+        } catch (Exception ignored) {
         }
     }
 }

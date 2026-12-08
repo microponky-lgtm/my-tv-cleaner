@@ -41,6 +41,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
@@ -67,10 +68,10 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
 
     private static final long CLOCK_REFRESH_MS = 15000L;
-    private static final long FOCUS_ANIM_MS = 110L;
-    private static final long TITLE_FADE_MS = 100L;
+    private static final long FOCUS_ANIM_MS = 260L;
+    private static final long TITLE_FADE_MS = 220L;
     private static final long OVERLAY_FADE_MS = 110L;
-    private static final float TILE_FOCUS_SCALE = 1.06f;
+    private static final float TILE_FOCUS_SCALE = 1.07f;
     private static final float PILL_FOCUS_SCALE = 1.06f;
     private static final float MENU_ROW_FOCUS_SCALE = 1.02f;
     private static final long SETTINGS_WATCHER_PAUSE_MS = 1500L;
@@ -123,6 +124,7 @@ public final class MainActivity extends Activity {
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
     private final DecelerateInterpolator mDecelerate = new DecelerateInterpolator();
+    private final OvershootInterpolator mOvershoot = new OvershootInterpolator(1.05f);
 
     private final SimpleDateFormat mTimeFormat12 = new SimpleDateFormat("h:mm a", Locale.getDefault());
     private final SimpleDateFormat mTimeFormat24 = new SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -1367,7 +1369,7 @@ public final class MainActivity extends Activity {
                         .scaleX(targetScale)
                         .scaleY(targetScale)
                         .setDuration(FOCUS_ANIM_MS)
-                        .setInterpolator(mDecelerate)
+                        .setInterpolator(hasFocus ? mOvershoot : mDecelerate)
                         .start();
                 focusHaloView.animate()
                         .alpha(targetAlpha)
