@@ -2,6 +2,18 @@
 
 All notable changes to **My TV Cleaner** (`com.microponky.tvcleaner`) and bundled **FireGlass Home** (`com.microponky.firehome`).
 
+## [1.2.0] - 2026-12-08
+### Added
+- **Native In-App APK Downloader & Auto-Updater (`InAppUpdater.kt`):** Automatic startup check (6-hour throttle) against `microponky-lgtm/Android-TV-Cleaner-App` releases, obsidian-indigo update dialog displaying live release notes/changelog, in-app APK streaming with progress bar, automatic `.sha256` verification, and native Android `FileProvider` install prompt (no browser redirect to GitHub).
+- **Auto-Start on TV Reboot (`BootReceiver.java`):** Automatically launches FireGlass Home on `BOOT_COMPLETED` via `PendingIntent.send()` with a +3s `AlarmManager.setExact()` follow-up so FireGlass takes over cleanly after every Fire Stick restart.
+- **Branded Zero-Flash Glass Curtain:** Upgraded the `<150 ms` overlay transition curtain with a centered frosted `"FireGlass Home"` pill over the obsidian-indigo theme gradient.
+
+### Fixed
+- **Eliminated All Shared Drawables (`MainActivity.java`):** Replaced shared focus halo, widget chip, and header pill drawables with dedicated per-view factory instances + `requestLayout()` on telemetry updates—fixing the cut right border on `RAM` widget pills, the shrinking ghost glow box when navigating from All Apps up to a 5-app Dock, and stale background glow when switching 4/5/6 columns.
+- **True Smooth Liquid Glass Focus Morphing:** Added per-tile dedicated outer focus halo + inner top specular sheen layers with smooth `110ms` alpha/scale cross-fade and `100ms` title cross-fade at 60fps.
+- **Dynamic 4 / 5 / 6 Column Dock & Grid Sync:** Changing dock columns cleanly rebuilds both dock and All Apps grid with proportional 16:9 tiles.
+- **Settings / Wi-Fi → Home Fix:** Reduced temporary watcher pause from `8000 ms` to `1500 ms` (relying on the permanent Settings/HUD whitelist) so pressing Home from Settings or Wi-Fi returns to FireGlass Home immediately.
+
 ## [1.1.0] - 2026-12-07
 ### Added
 - **4-Layer Zero-Flash Home Return (Fire OS):** Promoted `HomeWatcherService` to a silent Foreground Service (`startForeground`) for LMK immunity, switched primary detection to `logcat -b system` (`START u0` intent dispatch) + `ACTION_CLOSE_SYSTEM_DIALOGS` + `UsageStatsManager` fallback, and added an instant `<150 ms` non-focusable `TYPE_SYSTEM_ALERT` dark glass transition curtain paired with `PendingIntent.send()`.

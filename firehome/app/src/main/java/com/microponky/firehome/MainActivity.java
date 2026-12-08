@@ -54,28 +54,26 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * FireGlass Home v1.1.0 — Zero-lag 60fps pure-Java Gathin-grade liquid glass launcher
+ * FireGlass Home v1.2.0 — Zero-lag 60fps pure-Java Gathin-grade liquid glass launcher
  * built for Amazon Fire TV Stick 2nd Gen (Fire OS 5.2.9.5 / API 22 / 1 GB RAM / Mali-450).
  */
 public final class MainActivity extends Activity {
 
-    private static final int GRID_COLUMNS = 6;
     private static final long CLOCK_REFRESH_MS = 15000L;
-    private static final long FOCUS_ANIM_MS = 80L;
+    private static final long FOCUS_ANIM_MS = 110L;
+    private static final long TITLE_FADE_MS = 100L;
     private static final long OVERLAY_FADE_MS = 110L;
     private static final float TILE_FOCUS_SCALE = 1.06f;
     private static final float PILL_FOCUS_SCALE = 1.06f;
     private static final float MENU_ROW_FOCUS_SCALE = 1.02f;
-    private static final long SETTINGS_WATCHER_PAUSE_MS = 8000L;
+    private static final long SETTINGS_WATCHER_PAUSE_MS = 1500L;
 
     // Ordered Fire OS Settings components — avoids generic Android settings action (CTSDummySettingsHandler)
     private static final ComponentName[] SETTINGS_COMPONENTS = new ComponentName[] {
@@ -168,34 +166,22 @@ public final class MainActivity extends Activity {
     private int mOverlayDockIndex = -1;
     private View mFocusBeforeOverlay = null;
 
-    // Pre-allocated zero-GC drawables & shared outline providers
-    private LayerDrawable mTileFocusHaloDrawable;
-    private GradientDrawable mTileIdleRimDrawable;
-    private GradientDrawable mTileSpecularSheen;
-    private GradientDrawable mAppstoreBgDrawable;
-    private GradientDrawable mSettingsBgDrawable;
-    private GradientDrawable mFireTvHomeBgDrawable;
-    private GradientDrawable mFireTvHomeSheen;
-    private GradientDrawable mAppstoreIconBadge;
-    private LayerDrawable mPillBgUnfocused;
-    private LayerDrawable mPillBgFocused;
-    private LayerDrawable mWidgetChipBg;
-    private GradientDrawable mDotGreen;
-    private GradientDrawable mDotAmber;
-    private GradientDrawable mDotRed;
-    private LayerDrawable mGlassSheetBg;
-    private GradientDrawable mMenuRowBgUnfocused;
-    private LayerDrawable mMenuRowBgFocused;
-    private GradientDrawable mTogglePillOn;
-    private GradientDrawable mTogglePillOff;
-    private GradientDrawable mDockColsPillBg;
+    // Stateless outline providers + dedicated per-dot status drawables (ZERO shared drawables across views)
+    private static final int COLOR_DOT_GREEN = 0xFF34D399;
+    private static final int COLOR_DOT_AMBER = 0xFFFBBF24;
+    private static final int COLOR_DOT_RED = 0xFFF87171;
+
     private ViewOutlineProvider mTileOutlineProvider;
     private ViewOutlineProvider mBadgeOutlineProvider;
-    private final Map<Integer, GradientDrawable> mAccentCardBgCache = new HashMap<>();
+    private GradientDrawable mWifiDotDrawable;
+    private GradientDrawable mWidgetWifiDotDrawable;
+    private GradientDrawable mWidgetRamDotDrawable;
+    private GradientDrawable mWidgetStorageDotDrawable;
 
     // Current app lists & navigation state
     private List<AppEntry> mCurrentDockApps = new ArrayList<>();
     private List<AppEntry> mCurrentGridApps = new ArrayList<>();
+    private int mActiveGridColumns = PrefsStore.DEFAULT_DOCK_COLUMNS;
     private int mDockTileHeightPx = 0;
     private int mLastFocusedDockIndex = 0;
     private String mLoadedWallpaperTheme = null;
@@ -251,7 +237,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        initSharedDrawables();
+        initOutlineProviders();
         buildUi();
         updateClock();
         updateWifiIndicator();
@@ -339,7 +325,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void initSharedDrawables() {
+    private void initOutlineProviders() {
         final float tileRadiusPx = dp(16);
         mTileOutlineProvider = new ViewOutlineProvider() {
             @Override
@@ -355,8 +341,13 @@ public final class MainActivity extends Activity {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), badgeRadiusPx);
             }
         };
+    }
 
-        // Pre-allocated 3-layer unclipped Glass-Morphing Focus Halo (0 allocations on D-pad move)
+    /**
+     * Fresh dedicated 3-layer unclipped Glass-Morphing Focus Halo per tile (created once during view
+     * construction; zero allocations on D-pad move, zero shared-bounds mutation).
+     */
+    private LayerDrawable newTileFocusHaloDrawable() {
         GradientDrawable outerHalo = new GradientDrawable();
         outerHalo.setShape(GradientDrawable.RECTANGLE);
         outerHalo.setCornerRadius(dp(20));
@@ -375,70 +366,92 @@ public final class MainActivity extends Activity {
         crispRim.setColor(0x00000000);
         crispRim.setStroke(dpFloat(2.5f), 0xF8FFFFFF);
 
-        mTileFocusHaloDrawable = new LayerDrawable(new Drawable[] {outerHalo, midBloom, crispRim});
+        LayerDrawable halo = new LayerDrawable(new Drawable[] {outerHalo, midBloom, crispRim});
         int insetMid = dpFloat(1.5f);
         int insetInner = dp(3);
-        mTileFocusHaloDrawable.setLayerInset(1, insetMid, insetMid, insetMid, insetMid);
-        mTileFocusHaloDrawable.setLayerInset(2, insetInner, insetInner, insetInner, insetInner);
-
-        // Subtle idle glass rim inside clipped innerCard
-        mTileIdleRimDrawable = createGlassDrawable(0x00000000, 0x2EFFFFFF, dp(1), tileRadiusPx);
-
-        // Specular top highlight for non-banner / special cards
-        mTileSpecularSheen = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x24FFFFFF, 0x00FFFFFF});
-
-        mFireTvHomeSheen = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x26FFE4B5, 0x00FFFFFF});
-
-        // Full-bleed curated gradient-tinted glass backgrounds for special tiles
-        mAppstoreBgDrawable = createGradientCardDrawable(0xF04A2B0A, 0xF21E162B, 0xF50D1222);
-        mSettingsBgDrawable = createGradientCardDrawable(0xF026354D, 0xF2141E30, 0xF50B1120);
-        mFireTvHomeBgDrawable = createGradientCardDrawable(0xF0472A0E, 0xF2201729, 0xF50E1220);
-
-        mAppstoreIconBadge = createGlassDrawable(0x18FFFFFF, 0x28FFFFFF, dp(1), dp(10));
-
-        // Header status pills — multi-layer liquid glass with specular top-edge sheen + crisp luminous border
-        float pillRadiusPx = dp(18);
-        mPillBgUnfocused = createLiquidGlassLayer(0x66163C6B, 0x58BAE6FD, dpFloat(1.2f), pillRadiusPx, 0x32FFFFFF, dp(16));
-        mPillBgFocused = createLiquidGlassLayer(0xC82E8AE6, 0xF8FFFFFF, dp(2), pillRadiusPx, 0x48FFFFFF, dp(16));
-
-        // Live Widget Strip chips — multi-layer liquid glass with specular top sheen & crisp rim
-        mWidgetChipBg = createLiquidGlassLayer(0x520B142A, 0x40FFFFFF, dpFloat(1.1f), dp(13), 0x2AFFFFFF, dp(12));
-        mDotGreen = createCircleDrawable(0xFF34D399);
-        mDotAmber = createCircleDrawable(0xFFFBBF24);
-        mDotRed = createCircleDrawable(0xFFF87171);
-
-        // Frosted-glass overlay modal sheet background (24dp radius + rich specular top sheen + 1.2dp luminous rim)
-        mGlassSheetBg = createLiquidGlassLayer(0xEB0B142A, 0x45FFFFFF, dpFloat(1.2f), dp(24), 0x2AFFFFFF, dp(160));
-
-        // Context menu pill rows
-        float rowRadius = dp(13);
-        mMenuRowBgUnfocused = createGlassDrawable(0x14FFFFFF, 0x22FFFFFF, dp(1), rowRadius);
-        mMenuRowBgFocused = createLiquidGlassLayer(0x4038BDF8, 0xF5FFFFFF, dp(2), rowRadius, 0x2EFFFFFF, dp(18));
-
-        // Toggle status pills & Dock Columns badge in Wallpaper & Widgets sub-panel
-        mTogglePillOn = createGlassDrawable(0xFF34D399, 0x00000000, 0, dp(10));
-        mTogglePillOff = createGlassDrawable(0xFF64748B, 0x00000000, 0, dp(10));
-        mDockColsPillBg = createGlassDrawable(0xFF38BDF8, 0x00000000, 0, dp(10));
+        halo.setLayerInset(1, insetMid, insetMid, insetMid, insetMid);
+        halo.setLayerInset(2, insetInner, insetInner, insetInner, insetInner);
+        return halo;
     }
 
-    private GradientDrawable getAccentCardDrawable(int accentColor) {
-        GradientDrawable cached = mAccentCardBgCache.get(accentColor);
-        if (cached != null) {
-            return cached;
-        }
+    private GradientDrawable newTileIdleRimDrawable() {
+        return createGlassDrawable(0x00000000, 0x2EFFFFFF, dp(1), dp(16));
+    }
+
+    private GradientDrawable newFocusGlassSheenDrawable() {
+        return new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x44FFFFFF, 0x12FFFFFF, 0x00FFFFFF});
+    }
+
+    private GradientDrawable newTileSpecularSheen() {
+        return new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x24FFFFFF, 0x00FFFFFF});
+    }
+
+    private GradientDrawable newFireTvHomeSheen() {
+        return new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x26FFE4B5, 0x00FFFFFF});
+    }
+
+    private GradientDrawable newAppstoreBgDrawable() {
+        return createGradientCardDrawable(0xF04A2B0A, 0xF21E162B, 0xF50D1222);
+    }
+
+    private GradientDrawable newSettingsBgDrawable() {
+        return createGradientCardDrawable(0xF026354D, 0xF2141E30, 0xF50B1120);
+    }
+
+    private GradientDrawable newFireTvHomeBgDrawable() {
+        return createGradientCardDrawable(0xF0472A0E, 0xF2201729, 0xF50E1220);
+    }
+
+    private GradientDrawable newAppstoreIconBadge() {
+        return createGlassDrawable(0x18FFFFFF, 0x28FFFFFF, dp(1), dp(10));
+    }
+
+    private LayerDrawable newPillBgUnfocused() {
+        return createLiquidGlassLayer(0x66163C6B, 0x58BAE6FD, dpFloat(1.2f), dp(18), 0x32FFFFFF, dp(16));
+    }
+
+    private LayerDrawable newPillBgFocused() {
+        return createLiquidGlassLayer(0xC82E8AE6, 0xF8FFFFFF, dp(2), dp(18), 0x48FFFFFF, dp(16));
+    }
+
+    private LayerDrawable newWidgetChipBg() {
+        return createLiquidGlassLayer(0x520B142A, 0x40FFFFFF, dpFloat(1.1f), dp(13), 0x2AFFFFFF, dp(12));
+    }
+
+    private LayerDrawable newGlassSheetBg() {
+        return createLiquidGlassLayer(0xEB0B142A, 0x45FFFFFF, dpFloat(1.2f), dp(24), 0x2AFFFFFF, dp(160));
+    }
+
+    private GradientDrawable newMenuRowBgUnfocused() {
+        return createGlassDrawable(0x14FFFFFF, 0x22FFFFFF, dp(1), dp(13));
+    }
+
+    private LayerDrawable newMenuRowBgFocused() {
+        return createLiquidGlassLayer(0x4038BDF8, 0xF5FFFFFF, dp(2), dp(13), 0x2EFFFFFF, dp(18));
+    }
+
+    private GradientDrawable newTogglePillBg(boolean isOn) {
+        return createGlassDrawable(isOn ? COLOR_DOT_GREEN : 0xFF64748B, 0x00000000, 0, dp(10));
+    }
+
+    private GradientDrawable newDockColsPillBg() {
+        return createGlassDrawable(0xFF38BDF8, 0x00000000, 0, dp(10));
+    }
+
+    private GradientDrawable newAccentCardDrawable(int accentColor) {
         int topLeft = blendColors(0xFF121B32, accentColor, 0.32f);
         int mid = blendColors(0xFF0E1528, accentColor, 0.14f);
         int bottomRight = 0xF50A1022;
-        GradientDrawable gd = createGradientCardDrawable(
+        return createGradientCardDrawable(
                 (0xF0 << 24) | (topLeft & 0x00FFFFFF),
                 (0xF2 << 24) | (mid & 0x00FFFFFF),
                 bottomRight);
-        mAccentCardBgCache.put(accentColor, gd);
-        return gd;
     }
 
     private GradientDrawable createGradientCardDrawable(int startColor, int centerColor, int endColor) {
@@ -655,8 +668,9 @@ public final class MainActivity extends Activity {
         gridSection.setClipChildren(false);
         gridSection.setClipToPadding(false);
 
+        mActiveGridColumns = PrefsStore.getDockColumns(this);
         mAllAppsGrid = new GridLayout(this);
-        mAllAppsGrid.setColumnCount(GRID_COLUMNS);
+        mAllAppsGrid.setColumnCount(mActiveGridColumns);
         mAllAppsGrid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
         mAllAppsGrid.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -777,7 +791,10 @@ public final class MainActivity extends Activity {
         pill.setPadding(dp(14), 0, dp(16), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
-        pill.setBackground(mPillBgUnfocused);
+
+        final Drawable pillBgUnfocused = newPillBgUnfocused();
+        final Drawable pillBgFocused = newPillBgFocused();
+        pill.setBackground(pillBgUnfocused);
 
         if (isWifi) {
             WifiIconView wifiIcon = new WifiIconView(this);
@@ -790,6 +807,8 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
             dotLp.rightMargin = dp(6);
             mWifiDotView.setLayoutParams(dotLp);
+            mWifiDotDrawable = createCircleDrawable(COLOR_DOT_RED);
+            mWifiDotView.setBackground(mWifiDotDrawable);
             pill.addView(mWifiDotView);
         } else {
             GearIconView gearIcon = new GearIconView(this, Color.WHITE);
@@ -810,7 +829,7 @@ public final class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 animateScale(v, hasFocus ? PILL_FOCUS_SCALE : 1.0f);
-                v.setBackground(hasFocus ? mPillBgFocused : mPillBgUnfocused);
+                v.setBackground(hasFocus ? pillBgFocused : pillBgUnfocused);
                 v.setTranslationZ(hasFocus ? dp(4) : 0f);
             }
         });
@@ -858,21 +877,24 @@ public final class MainActivity extends Activity {
         mWidgetStrip.setFocusable(false);
 
         // Chip 1: Wi-Fi status
-        mWidgetWifiChip = createTelemetryChip(true);
+        mWidgetWifiDotDrawable = createCircleDrawable(COLOR_DOT_GREEN);
+        mWidgetWifiChip = createTelemetryChip(true, mWidgetWifiDotDrawable);
         mWidgetWifiDot = mWidgetWifiChip.getChildAt(0);
         mWidgetWifiText = (TextView) mWidgetWifiChip.getChildAt(1);
         mWidgetWifiText.setText(R.string.widget_wifi_online);
         mWidgetStrip.addView(mWidgetWifiChip);
 
         // Chip 2: Free RAM
-        mWidgetRamChip = createTelemetryChip(true);
+        mWidgetRamDotDrawable = createCircleDrawable(COLOR_DOT_GREEN);
+        mWidgetRamChip = createTelemetryChip(true, mWidgetRamDotDrawable);
         mWidgetRamDot = mWidgetRamChip.getChildAt(0);
         mWidgetRamText = (TextView) mWidgetRamChip.getChildAt(1);
         mWidgetRamText.setText(getString(R.string.widget_ram_free, 0));
         mWidgetStrip.addView(mWidgetRamChip);
 
         // Chip 3: Free Storage
-        mWidgetStorageChip = createTelemetryChip(false);
+        mWidgetStorageDotDrawable = createCircleDrawable(COLOR_DOT_GREEN);
+        mWidgetStorageChip = createTelemetryChip(false, mWidgetStorageDotDrawable);
         mWidgetStorageDot = mWidgetStorageChip.getChildAt(0);
         mWidgetStorageText = (TextView) mWidgetStorageChip.getChildAt(1);
         mWidgetStorageText.setText(getString(R.string.widget_storage_mb, 0));
@@ -881,13 +903,13 @@ public final class MainActivity extends Activity {
         return mWidgetStrip;
     }
 
-    private LinearLayout createTelemetryChip(boolean addRightMargin) {
+    private LinearLayout createTelemetryChip(boolean addRightMargin, GradientDrawable dotDrawable) {
         LinearLayout chip = new LinearLayout(this);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setFocusable(false);
         chip.setClickable(false);
-        chip.setBackground(mWidgetChipBg);
+        chip.setBackground(newWidgetChipBg());
         chip.setPadding(dp(10), dp(4), dp(10), dp(4));
         chip.setMinimumHeight(dp(26));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -902,7 +924,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
         dotLp.rightMargin = dp(6);
         dot.setLayoutParams(dotLp);
-        dot.setBackground(mDotGreen);
+        dot.setBackground(dotDrawable);
         chip.addView(dot);
 
         TextView text = new TextView(this);
@@ -1043,8 +1065,11 @@ public final class MainActivity extends Activity {
     }
 
     private void applyTelemetry(TelemetrySnapshot snap) {
-        if (mWidgetWifiDot != null && mWidgetWifiText != null) {
-            mWidgetWifiDot.setBackground(snap.wifiConnected ? mDotGreen : mDotRed);
+        if (mWidgetWifiDotDrawable != null && mWidgetWifiText != null) {
+            mWidgetWifiDotDrawable.setColor(snap.wifiConnected ? COLOR_DOT_GREEN : COLOR_DOT_RED);
+            if (mWidgetWifiDot != null) {
+                mWidgetWifiDot.invalidate();
+            }
             if (!snap.wifiConnected) {
                 mWidgetWifiText.setText(R.string.widget_wifi_offline);
             } else if (snap.ssid != null) {
@@ -1052,29 +1077,51 @@ public final class MainActivity extends Activity {
             } else {
                 mWidgetWifiText.setText(R.string.widget_wifi_online);
             }
+            if (mWidgetWifiChip != null) {
+                mWidgetWifiChip.requestLayout();
+                mWidgetWifiChip.invalidate();
+            }
         }
 
-        if (mWidgetRamDot != null && mWidgetRamText != null) {
+        if (mWidgetRamDotDrawable != null && mWidgetRamText != null) {
             if (snap.freeRamMb >= 250L) {
-                mWidgetRamDot.setBackground(mDotGreen);
+                mWidgetRamDotDrawable.setColor(COLOR_DOT_GREEN);
             } else if (snap.freeRamMb >= 140L) {
-                mWidgetRamDot.setBackground(mDotAmber);
+                mWidgetRamDotDrawable.setColor(COLOR_DOT_AMBER);
             } else {
-                mWidgetRamDot.setBackground(mDotRed);
+                mWidgetRamDotDrawable.setColor(COLOR_DOT_RED);
+            }
+            if (mWidgetRamDot != null) {
+                mWidgetRamDot.invalidate();
             }
             mWidgetRamText.setText(getString(R.string.widget_ram_free, (int) snap.freeRamMb));
+            if (mWidgetRamChip != null) {
+                mWidgetRamChip.requestLayout();
+                mWidgetRamChip.invalidate();
+            }
         }
 
-        if (mWidgetStorageDot != null && mWidgetStorageText != null) {
+        if (mWidgetStorageDotDrawable != null && mWidgetStorageText != null) {
             long freeMb = snap.freeStorageBytes / (1024L * 1024L);
             if (freeMb >= 1024L) {
-                mWidgetStorageDot.setBackground(mDotGreen);
+                mWidgetStorageDotDrawable.setColor(COLOR_DOT_GREEN);
                 float gb = snap.freeStorageBytes / (1024f * 1024f * 1024f);
                 mWidgetStorageText.setText(getString(R.string.widget_storage_gb, gb));
             } else {
-                mWidgetStorageDot.setBackground(freeMb >= 400L ? mDotAmber : mDotRed);
+                mWidgetStorageDotDrawable.setColor(freeMb >= 400L ? COLOR_DOT_AMBER : COLOR_DOT_RED);
                 mWidgetStorageText.setText(getString(R.string.widget_storage_mb, (int) freeMb));
             }
+            if (mWidgetStorageDot != null) {
+                mWidgetStorageDot.invalidate();
+            }
+            if (mWidgetStorageChip != null) {
+                mWidgetStorageChip.requestLayout();
+                mWidgetStorageChip.invalidate();
+            }
+        }
+
+        if (mWidgetStrip != null) {
+            mWidgetStrip.requestLayout();
         }
     }
 
@@ -1117,27 +1164,7 @@ public final class MainActivity extends Activity {
         mCurrentDockApps = new ArrayList<>(loaded.dockApps);
         mCurrentGridApps = new ArrayList<>(loaded.gridApps);
 
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-
-        rebuildDockRowLive();
-
-        mAllAppsGrid.removeAllViews();
-        int usableWidthPx = dm.widthPixels - dp(88);
-        int tileMarginPx = dp(4);
-        int tileWidthPx = Math.max(dp(104), (usableWidthPx - (GRID_COLUMNS * 2 * tileMarginPx)) / GRID_COLUMNS);
-        int tileHeightPx = Math.round(tileWidthPx * 9f / 16f);
-
-        int gridCount = mCurrentGridApps.size();
-        for (int i = 0; i < gridCount; i++) {
-            AppEntry entry = mCurrentGridApps.get(i);
-            View tile = createTileView(entry, false, i);
-            GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
-            glp.width = tileWidthPx;
-            glp.height = tileHeightPx;
-            glp.setMargins(tileMarginPx, tileMarginPx, tileMarginPx, tileMarginPx);
-            tile.setLayoutParams(glp);
-            mAllAppsGrid.addView(tile);
-        }
+        rebuildDockAndGridLive();
 
         if (!mOverlayVisible) {
             if (mDockRow.getChildCount() > 0) {
@@ -1149,6 +1176,15 @@ public final class MainActivity extends Activity {
                 mAllAppsGrid.getChildAt(0).requestFocus();
             }
         }
+    }
+
+    /**
+     * Rebuilds BOTH the bottom dock and the All Apps grid cleanly whenever dockColumns (4, 5, or 6)
+     * or the app lists change, preserving exact proportional 16:9 sizing and clean borders.
+     */
+    private void rebuildDockAndGridLive() {
+        rebuildDockRowLive();
+        rebuildGridLive();
     }
 
     /**
@@ -1164,6 +1200,10 @@ public final class MainActivity extends Activity {
             mDockContainer.setVisibility(dockCount > 0 ? View.VISIBLE : View.GONE);
         }
         if (dockCount == 0) {
+            if (mDockContainer != null) {
+                mDockContainer.requestLayout();
+                mDockContainer.invalidate();
+            }
             return;
         }
 
@@ -1186,12 +1226,58 @@ public final class MainActivity extends Activity {
             tile.setLayoutParams(lp);
             mDockRow.addView(tile);
         }
+
+        mDockRow.requestLayout();
+        mDockRow.invalidate();
+        if (mDockContainer != null) {
+            mDockContainer.requestLayout();
+            mDockContainer.invalidate();
+        }
     }
 
     /**
-     * Two-layer unclipped tile hierarchy:
-     * Outer FrameLayout (clipChildren=false, holds pre-allocated mTileFocusHaloDrawable)
-     *   -> Inner FrameLayout (margin=4dp, 16dp ViewOutlineProvider, clipToOutline=true, artwork + idleRim)
+     * Builds the All Apps grid using the active dockColumns (4, 5, or 6) with consistent
+     * proportional 16:9 tile dimensions and dedicated per-tile drawables.
+     */
+    private void rebuildGridLive() {
+        int gridCols = PrefsStore.getDockColumns(this);
+        mActiveGridColumns = gridCols;
+
+        mAllAppsGrid.removeAllViews();
+        mAllAppsGrid.setColumnCount(gridCols);
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int usableWidthPx = dm.widthPixels - dp(88);
+        int tileMarginPx = dp(4);
+        int tileWidthPx = Math.max(dp(104), (usableWidthPx - (gridCols * 2 * tileMarginPx)) / gridCols);
+        int tileHeightPx = Math.round(tileWidthPx * 9f / 16f);
+        if (mDockTileHeightPx <= 0) {
+            mDockTileHeightPx = tileHeightPx;
+        }
+
+        int gridCount = mCurrentGridApps.size();
+        for (int i = 0; i < gridCount; i++) {
+            AppEntry entry = mCurrentGridApps.get(i);
+            View tile = createTileView(entry, false, i);
+            GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
+                    GridLayout.spec(i / gridCols),
+                    GridLayout.spec(i % gridCols));
+            glp.width = tileWidthPx;
+            glp.height = tileHeightPx;
+            glp.setMargins(tileMarginPx, tileMarginPx, tileMarginPx, tileMarginPx);
+            tile.setLayoutParams(glp);
+            mAllAppsGrid.addView(tile);
+        }
+
+        mAllAppsGrid.requestLayout();
+        mAllAppsGrid.invalidate();
+    }
+
+    /**
+     * Two-layer unclipped Liquid Glass tile hierarchy:
+     * Outer FrameLayout (clipChildren=false, holds dedicated focusHaloView with alpha 0f -> 1f)
+     *   -> Inner FrameLayout (margin=4dp, 16dp ViewOutlineProvider, clipToOutline=true,
+     *      artwork + dedicated focus glassSheenView (alpha 0f -> 1f) + dedicated idleRim)
      */
     private View createTileView(final AppEntry entry, final boolean isDock, final int index) {
         final FrameLayout tileWrapper = new FrameLayout(this);
@@ -1200,13 +1286,13 @@ public final class MainActivity extends Activity {
         tileWrapper.setClipChildren(false);
         tileWrapper.setClipToPadding(false);
 
-        // Layer 0: Unclipped Glass-Morphing Focus Halo (pre-allocated, 0 focus allocations)
+        // Layer 0: Unclipped Liquid Glass Focus Halo (dedicated per tile, 0 focus allocations)
         final View focusHaloView = new View(this);
         focusHaloView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        focusHaloView.setBackground(mTileFocusHaloDrawable);
-        focusHaloView.setVisibility(View.INVISIBLE);
+        focusHaloView.setBackground(newTileFocusHaloDrawable());
+        focusHaloView.setAlpha(0f);
         tileWrapper.addView(focusHaloView);
 
         // Layer 1: Inner clipped 16dp artwork card inset by 4dp for unclipped halo glow
@@ -1221,12 +1307,12 @@ public final class MainActivity extends Activity {
         innerCard.setClipToOutline(true);
 
         if (entry.type == AppEntry.TYPE_FIRE_TV_HOME) {
-            innerCard.setBackground(mFireTvHomeBgDrawable);
-            addSpecularSheen(innerCard, mFireTvHomeSheen);
+            innerCard.setBackground(newFireTvHomeBgDrawable());
+            addSpecularSheen(innerCard, newFireTvHomeSheen());
             innerCard.addView(buildVectorSpecialContent(new HomeIconView(this, 0xFFFBBF24), entry.label));
         } else if (entry.type == AppEntry.TYPE_SETTINGS) {
-            innerCard.setBackground(mSettingsBgDrawable);
-            addSpecularSheen(innerCard, mTileSpecularSheen);
+            innerCard.setBackground(newSettingsBgDrawable());
+            addSpecularSheen(innerCard, newTileSpecularSheen());
             innerCard.addView(buildVectorSpecialContent(new GearIconView(this, 0xFFE2E8F0), entry.label));
         } else if (entry.icon != null && entry.isBanner) {
             ImageView iv = new ImageView(this);
@@ -1237,21 +1323,32 @@ public final class MainActivity extends Activity {
             iv.setImageDrawable(entry.icon);
             innerCard.addView(iv);
         } else if (AppRepository.PKG_AMAZON_APPSTORE.equals(entry.packageName)) {
-            innerCard.setBackground(mAppstoreBgDrawable);
-            addSpecularSheen(innerCard, mTileSpecularSheen);
+            innerCard.setBackground(newAppstoreBgDrawable());
+            addSpecularSheen(innerCard, newTileSpecularSheen());
             innerCard.addView(buildNonBannerAppContent(entry, true));
         } else {
-            innerCard.setBackground(getAccentCardDrawable(entry.accentColor));
-            addSpecularSheen(innerCard, mTileSpecularSheen);
+            innerCard.setBackground(newAccentCardDrawable(entry.accentColor));
+            addSpecularSheen(innerCard, newTileSpecularSheen());
             innerCard.addView(buildNonBannerAppContent(entry, false));
         }
 
-        // Subtle 1dp glass edge rim on unfocused cards
+        // Dynamic top-edge liquid-glass specular sheen that glides in smoothly on focus
+        final View glassSheenView = new View(this);
+        int focusSheenH = Math.max(dp(26), Math.round(mDockTileHeightPx * 0.48f));
+        glassSheenView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                focusSheenH,
+                Gravity.TOP));
+        glassSheenView.setBackground(newFocusGlassSheenDrawable());
+        glassSheenView.setAlpha(0f);
+        innerCard.addView(glassSheenView);
+
+        // Subtle 1dp glass edge rim on unfocused cards (dedicated per tile)
         View idleRim = new View(this);
         idleRim.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        idleRim.setBackground(mTileIdleRimDrawable);
+        idleRim.setBackground(newTileIdleRimDrawable());
         innerCard.addView(idleRim);
 
         tileWrapper.addView(innerCard);
@@ -1259,14 +1356,36 @@ public final class MainActivity extends Activity {
         tileWrapper.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                animateScale(v, hasFocus ? TILE_FOCUS_SCALE : 1.0f);
-                focusHaloView.setVisibility(hasFocus ? View.VISIBLE : View.INVISIBLE);
+                v.animate().cancel();
+                focusHaloView.animate().cancel();
+                glassSheenView.animate().cancel();
+
+                float targetScale = hasFocus ? TILE_FOCUS_SCALE : 1.0f;
+                float targetAlpha = hasFocus ? 1f : 0f;
+
+                v.animate()
+                        .scaleX(targetScale)
+                        .scaleY(targetScale)
+                        .setDuration(FOCUS_ANIM_MS)
+                        .setInterpolator(mDecelerate)
+                        .start();
+                focusHaloView.animate()
+                        .alpha(targetAlpha)
+                        .setDuration(FOCUS_ANIM_MS)
+                        .setInterpolator(mDecelerate)
+                        .start();
+                glassSheenView.animate()
+                        .alpha(targetAlpha)
+                        .setDuration(FOCUS_ANIM_MS)
+                        .setInterpolator(mDecelerate)
+                        .start();
+
                 v.setTranslationZ(hasFocus ? dp(8) : 0f);
                 if (hasFocus) {
                     updateFocusedHero(entry);
                     if (isDock) {
                         mLastFocusedDockIndex = index;
-                    } else if (index >= GRID_COLUMNS) {
+                    } else if (index >= mActiveGridColumns) {
                         ensureGridTileVisible(v);
                     }
                 }
@@ -1314,7 +1433,8 @@ public final class MainActivity extends Activity {
                         }
                     } else if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
                         mLastFocusedDockIndex = index;
-                        View targetPill = (index < 3) ? mWifiPill : mSettingsPill;
+                        int half = Math.max(1, mDockRow.getChildCount() / 2);
+                        View targetPill = (index < half) ? mWifiPill : mSettingsPill;
                         if (targetPill != null) {
                             targetPill.requestFocus();
                         }
@@ -1324,8 +1444,8 @@ public final class MainActivity extends Activity {
                         return true;
                     }
                 } else {
-                    // Grid Row 1 (indices 0..5): single-click DPAD_UP returns to matching dock slot
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP && index < GRID_COLUMNS) {
+                    // Grid Row 1: single-click DPAD_UP returns to matching dock slot
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP && index < mActiveGridColumns) {
                         int dockCount = mDockRow.getChildCount();
                         if (dockCount > 0) {
                             int dockCol = Math.min(index, dockCount - 1);
@@ -1388,7 +1508,7 @@ public final class MainActivity extends Activity {
                 FrameLayout badge = new FrameLayout(this);
                 int badgeSize = dp(34);
                 badge.setLayoutParams(new LinearLayout.LayoutParams(badgeSize, badgeSize));
-                badge.setBackground(mAppstoreIconBadge);
+                badge.setBackground(newAppstoreIconBadge());
                 badge.setPadding(dp(4), dp(4), dp(4), dp(4));
                 badge.setOutlineProvider(mBadgeOutlineProvider);
                 badge.setClipToOutline(true);
@@ -1482,7 +1602,7 @@ public final class MainActivity extends Activity {
         sheetLp.topMargin = dp(24);
         sheetLp.bottomMargin = dp(24);
         sheetCard.setLayoutParams(sheetLp);
-        sheetCard.setBackground(mGlassSheetBg);
+        sheetCard.setBackground(newGlassSheetBg());
         sheetCard.setClickable(true);
 
         ScrollView sheetScroll = new ScrollView(this);
@@ -1882,7 +2002,10 @@ public final class MainActivity extends Activity {
                     public void onClick(View v) {
                         int next = (dockCols == 4) ? 5 : (dockCols == 5 ? 6 : 4);
                         PrefsStore.setDockColumns(MainActivity.this, next);
-                        rebuildDockRowLive();
+                        rebuildDockAndGridLive();
+                        if (mOverlayIsDock && mOverlayDockIndex >= 0 && mOverlayDockIndex < mDockRow.getChildCount()) {
+                            mFocusBeforeOverlay = mDockRow.getChildAt(mOverlayDockIndex);
+                        }
                         renderWallpaperWidgetsSubPanel(SUB_FOCUS_DOCK_COLS);
                     }
                 });
@@ -1943,19 +2066,19 @@ public final class MainActivity extends Activity {
             iconBox.setClipToOutline(true);
 
             if (entry.type == AppEntry.TYPE_FIRE_TV_HOME) {
-                iconBox.setBackground(mFireTvHomeBgDrawable);
+                iconBox.setBackground(newFireTvHomeBgDrawable());
                 HomeIconView hi = new HomeIconView(this, 0xFFFBBF24);
                 FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
                 hi.setLayoutParams(ilp);
                 iconBox.addView(hi);
             } else if (entry.type == AppEntry.TYPE_SETTINGS) {
-                iconBox.setBackground(mSettingsBgDrawable);
+                iconBox.setBackground(newSettingsBgDrawable());
                 GearIconView gi = new GearIconView(this, 0xFFE2E8F0);
                 FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
                 gi.setLayoutParams(ilp);
                 iconBox.addView(gi);
             } else {
-                iconBox.setBackground(getAccentCardDrawable(entry.accentColor));
+                iconBox.setBackground(newAccentCardDrawable(entry.accentColor));
                 if (entry.icon != null) {
                     ImageView iv = new ImageView(this);
                     iv.setLayoutParams(new FrameLayout.LayoutParams(
@@ -2071,7 +2194,7 @@ public final class MainActivity extends Activity {
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         pill.setPadding(dp(10), dp(3), dp(10), dp(3));
-        pill.setBackground(isOn ? mTogglePillOn : mTogglePillOff);
+        pill.setBackground(newTogglePillBg(isOn));
         row.addView(pill);
 
         return row;
@@ -2096,7 +2219,7 @@ public final class MainActivity extends Activity {
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         badge.setPadding(dp(12), dp(3), dp(12), dp(3));
-        badge.setBackground(mDockColsPillBg);
+        badge.setBackground(newDockColsPillBg());
         row.addView(badge);
 
         return row;
@@ -2151,7 +2274,9 @@ public final class MainActivity extends Activity {
                 dp(40));
         lp.bottomMargin = dp(6);
         row.setLayoutParams(lp);
-        row.setBackground(mMenuRowBgUnfocused);
+        final Drawable rowBgUnfocused = newMenuRowBgUnfocused();
+        final Drawable rowBgFocused = newMenuRowBgFocused();
+        row.setBackground(rowBgUnfocused);
         row.setFocusable(enabled);
         row.setClickable(enabled);
         row.setAlpha(enabled ? 1.0f : 0.35f);
@@ -2160,7 +2285,7 @@ public final class MainActivity extends Activity {
             row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override
                 public void onFocusChange(View v, boolean hasFocus) {
-                    v.setBackground(hasFocus ? mMenuRowBgFocused : mMenuRowBgUnfocused);
+                    v.setBackground(hasFocus ? rowBgFocused : rowBgUnfocused);
                     animateScale(v, hasFocus ? MENU_ROW_FOCUS_SCALE : 1.0f);
                 }
             });
@@ -2225,7 +2350,7 @@ public final class MainActivity extends Activity {
     /**
      * Opens Fire OS Settings or Wi-Fi Settings safely via explicit exported components
      * (avoiding Amazon's CTSDummySettingsHandler redirect to Fire TV Home).
-     * Pauses HomeWatcherService for 8000 ms and checks pm.resolveActivity + exported per component.
+     * Pauses HomeWatcherService for 1500 ms and checks pm.resolveActivity + exported per component.
      */
     private void openSystemSettings(boolean isWifi) {
         HomeWatcherService.pauseTemporarily(this, SETTINGS_WATCHER_PAUSE_MS);
@@ -2296,7 +2421,17 @@ public final class MainActivity extends Activity {
 
     private void updateFocusedHero(AppEntry entry) {
         if (mFocusedTitleView != null && entry != null) {
-            mFocusedTitleView.setText(entry.label);
+            CharSequence current = mFocusedTitleView.getText();
+            if (current == null || !TextUtils.equals(current, entry.label)) {
+                mFocusedTitleView.animate().cancel();
+                mFocusedTitleView.setText(entry.label);
+                mFocusedTitleView.setAlpha(0.45f);
+                mFocusedTitleView.animate()
+                        .alpha(1f)
+                        .setDuration(TITLE_FADE_MS)
+                        .setInterpolator(mDecelerate)
+                        .start();
+            }
         }
     }
 
@@ -2380,7 +2515,10 @@ public final class MainActivity extends Activity {
         } catch (Exception ignored) {
             connected = false;
         }
-        mWifiDotView.setBackground(connected ? mDotGreen : mDotRed);
+        if (mWifiDotDrawable != null) {
+            mWifiDotDrawable.setColor(connected ? COLOR_DOT_GREEN : COLOR_DOT_RED);
+            mWifiDotView.invalidate();
+        }
     }
 
     private static int clamp(int value, int min, int max) {

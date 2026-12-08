@@ -15,20 +15,29 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 /**
- * FireGlass Home v1.1.0 — 3-Layer Zero-Delay, Zero-Flash Home Watcher Service
+ * FireGlass Home v1.2.0 — 3-Layer Zero-Delay, Zero-Flash Home Watcher Service
  * engineered for Fire OS 5.2.9.5 (API 22 / 196 MB free RAM) through Android 14 (API 34).
  *
  * Layer 1 (LMK Immunity): Runs as a silent foreground service (startForeground(1001, ...))
@@ -41,10 +50,11 @@ import java.io.InputStreamReader;
  *   - Secondary instant trigger: ACTION_CLOSE_SYSTEM_DIALOGS (reason="homekey").
  *   - Fallback (READ_LOGS not granted): 200ms UsageStatsManager.queryEvents() polling on a daemon
  *     thread checking MOVE_TO_FOREGROUND for com.amazon.tv.launcher.
- * Layer 3 (Instant <150ms Zero-Flash Glass Curtain):
- *   - Immediately attaches a fullscreen non-focusable, non-touchable dark obsidian-indigo glass
- *     curtain via WindowManager (TYPE_APPLICATION_OVERLAY on API 26+, TYPE_SYSTEM_ALERT on API 22)
- *     with a guaranteed 5500ms failsafe timeout and instant dismissCurtain() from MainActivity.
+ * Layer 3 (Instant <150ms Branded Zero-Flash Glass Curtain):
+ *   - Immediately attaches a fullscreen non-focusable, non-touchable obsidian-indigo gradient
+ *     curtain with a centered frosted glass "FireGlass Home" pill via WindowManager
+ *     (TYPE_APPLICATION_OVERLAY on API 26+, TYPE_SYSTEM_ALERT on API 22) with a guaranteed
+ *     6000 ms failsafe timeout and instant dismissCurtain() from MainActivity.
  *   - Launches MainActivity immediately via PendingIntent.send() with AlarmManager.setExact fallback.
  */
 public final class HomeWatcherService extends Service {
@@ -54,7 +64,7 @@ public final class HomeWatcherService extends Service {
     private static final String CHANNEL_NAME = "FireGlass Home Watcher";
 
     private static final long DEBOUNCE_MS = 400L;
-    private static final long CURTAIN_FAILSAFE_MS = 5500L;
+    private static final long CURTAIN_FAILSAFE_MS = 6000L;
     private static final long USAGE_POLL_INTERVAL_MS = 200L;
     private static final int REQ_CODE_HOME = 1001;
 
@@ -128,7 +138,8 @@ public final class HomeWatcherService extends Service {
 
     /**
      * Temporarily ignores Home/launcher events for durationMs without stopping the watcher.
-     * Used when opening Fire OS Settings / Wi-Fi / App Info (8000 ms) so Settings never bounces.
+     * Used when opening Fire OS Settings / Wi-Fi / App Info (1500 ms) so Settings opens smoothly
+     * while pressing Home even 2 seconds later immediately returns to FireGlass Home.
      */
     public static void pauseTemporarily(Context context, long durationMs) {
         if (durationMs <= 0L) {
@@ -165,9 +176,9 @@ public final class HomeWatcherService extends Service {
     }
 
     /**
-     * Immediately removes the obsidian-indigo glass curtain overlay.
+     * Immediately removes the obsidian-indigo branded glass curtain overlay.
      * Called from MainActivity.onResume() and MainActivity.onNewIntent(),
-     * as well as the guaranteed 5500 ms failsafe timeout.
+     * as well as the guaranteed 6000 ms failsafe timeout.
      */
     public static void dismissCurtain() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -211,11 +222,68 @@ public final class HomeWatcherService extends Service {
                     return;
                 }
 
-                View curtain = new View(appCtx);
+                float density = appCtx.getResources().getDisplayMetrics().density;
+                int dp1 = Math.max(1, Math.round(1f * density));
+                int dp8 = Math.round(8f * density);
+                int dp10 = Math.round(10f * density);
+                int dp12 = Math.round(12f * density);
+                int dp24 = Math.round(24f * density);
+                int dp26 = Math.round(26f * density);
+
+                // Fullscreen obsidian-indigo gradient backdrop
+                FrameLayout curtain = new FrameLayout(appCtx);
                 GradientDrawable bg = new GradientDrawable(
                         GradientDrawable.Orientation.TL_BR,
-                        new int[] {0xF20C1436, 0xF5080D24, 0xF8050918});
+                        new int[] {0xF40E183D, 0xF7080E26, 0xFA040714});
                 curtain.setBackground(bg);
+
+                // Centered translucent frosted glass pill reading "FireGlass Home"
+                LinearLayout pill = new LinearLayout(appCtx);
+                pill.setOrientation(LinearLayout.HORIZONTAL);
+                pill.setGravity(Gravity.CENTER_VERTICAL);
+                pill.setPadding(dp26, dp12, dp26, dp12);
+
+                GradientDrawable pillBase = new GradientDrawable();
+                pillBase.setShape(GradientDrawable.RECTANGLE);
+                pillBase.setColor(0x5216264A);
+                pillBase.setCornerRadius(dp24);
+                pillBase.setStroke(dp1, 0x55BAE6FD);
+
+                GradientDrawable pillSheen = new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[] {0x30FFFFFF, 0x00FFFFFF});
+                float innerR = Math.max(0f, dp24 - dp1);
+                pillSheen.setCornerRadii(new float[] {innerR, innerR, innerR, innerR, 0f, 0f, 0f, 0f});
+
+                LayerDrawable pillBg = new LayerDrawable(new Drawable[] {pillBase, pillSheen});
+                pillBg.setLayerInset(1, dp1, dp1, dp1, dp12);
+                pill.setBackground(pillBg);
+
+                View accentDot = new View(appCtx);
+                GradientDrawable dotDrawable = new GradientDrawable();
+                dotDrawable.setShape(GradientDrawable.OVAL);
+                dotDrawable.setColor(0xFF38BDF8);
+                accentDot.setBackground(dotDrawable);
+                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp8, dp8);
+                dotLp.rightMargin = dp10;
+                accentDot.setLayoutParams(dotLp);
+                pill.addView(accentDot);
+
+                TextView brandLabel = new TextView(appCtx);
+                brandLabel.setText("FireGlass Home");
+                brandLabel.setTextColor(0xF5FFFFFF);
+                brandLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+                brandLabel.setLetterSpacing(0.05f);
+                brandLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                brandLabel.setSingleLine(true);
+                brandLabel.setShadowLayer(6f, 0f, 1f, 0x80000000);
+                pill.addView(brandLabel);
+
+                FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER);
+                curtain.addView(pill, pillLp);
 
                 int overlayType = (Build.VERSION.SDK_INT >= 26)
                         ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -520,7 +588,7 @@ public final class HomeWatcherService extends Service {
 
     /**
      * Shared debounced trigger across all detection layers:
-     * 1. Immediately raises the non-focusable, non-touchable obsidian-indigo glass curtain (<150ms)
+     * 1. Immediately raises the non-focusable, non-touchable obsidian-indigo branded glass curtain (<150ms)
      *    to mask any stock Fire TV Home flash.
      * 2. Launches MainActivity via PendingIntent.send() with AlarmManager.setExact fallback.
      */
@@ -539,7 +607,7 @@ public final class HomeWatcherService extends Service {
             mLastTriggerElapsedMs = now;
         }
 
-        // Layer 3: Instant zero-flash glass curtain
+        // Layer 3: Instant branded zero-flash glass curtain
         showCurtain(this);
 
         Intent homeIntent = new Intent(this, MainActivity.class);

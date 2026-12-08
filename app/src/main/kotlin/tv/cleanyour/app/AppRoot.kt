@@ -42,12 +42,15 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import tv.cleanyour.core.flows.AppConfirm
+import tv.cleanyour.core.flows.AppSettingsIntent
 import tv.cleanyour.core.flows.DoorPhase
 import tv.cleanyour.core.flows.IssueRoute
 import tv.cleanyour.core.flows.ManageEffect
@@ -182,6 +185,108 @@ fun AppRoot(graph: AppGraph, start: Dest, onExit: () -> Unit) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
+    // v1.2.0: Native in-app APK updater state, background startup check (6h throttle), and download job.
+    var updateUiState by remember { mutableStateOf<InAppUpdateUiState>(InAppUpdateUiState.Hidden) }
+    var updateJob by remember { mutableStateOf<Job?>(null) }
+
+    fun triggerInAppUpdateCheck(manual: Boolean) {
+        if (updateUiState is InAppUpdateUiState.Downloading) return
+        if (!manual && !InAppUpdater.shouldRunAutoCheck(context)) return
+        updateJob?.cancel()
+        if (manual) {
+            InAppUpdater.clearSkippedVersion(context)
+            updateUiState = InAppUpdateUiState.Checking
+        }
+        updateJob = scope.launch {
+            val outcome = InAppUpdater.checkLatestRelease()
+            if (!manual) InAppUpdater.markAutoChecked(context)
+            when (outcome) {
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    if (manual || !InAppUpdater.isVersionSkipped(context, outcome.release.version)) {
+                        updateUiState = InAppUpdateUiState.Available(outcome.release)
+                    }
+                }
+                is UpdateCheckOutcome.UpToDate -> {
+                    if (manual) {
+                        updateUiState = InAppUpdateUiState.UpToDate(outcome.currentVersion)
+                    }
+                }
+                is UpdateCheckOutcome.Error -> {
+                    if (manual) {
+                        updateUiState = InAppUpdateUiState.Failed(outcome.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun startInAppDownloadOrInstall(release: ReleaseInfo, alreadyDownloaded: File?) {
+        fun launchInstaller(apk: File) {
+            when (val res = InAppUpdater.installApk(context, apk)) {
+                InstallLaunchResult.Launched -> {
+                    updateUiState = InAppUpdateUiState.Hidden
+                }
+                InstallLaunchResult.NeedsUnknownSourcesPermission -> {
+                    updateUiState = InAppUpdateUiState.Available(
+                        release = release,
+                        downloadedApk = apk,
+                        needsInstallPermission = true,
+                    )
+                }
+                is InstallLaunchResult.Failed -> {
+                    updateUiState = InAppUpdateUiState.Available(
+                        release = release,
+                        downloadedApk = apk.takeIf { it.exists() },
+                        errorMessage = res.message,
+                    )
+                }
+            }
+        }
+
+        if (alreadyDownloaded != null && alreadyDownloaded.exists() && alreadyDownloaded.length() > 0L) {
+            launchInstaller(alreadyDownloaded)
+            return
+        }
+
+        updateJob?.cancel()
+        updateUiState = InAppUpdateUiState.Downloading(
+            release = release,
+            progress = 0f,
+            downloadedBytes = 0L,
+            totalBytes = release.apkSizeBytes,
+            verifying = false,
+        )
+        updateJob = scope.launch {
+            val result = InAppUpdater.downloadAndVerifyApk(
+                context = context,
+                release = release,
+                onProgress = { progress, downloaded, total, verifying ->
+                    updateUiState = InAppUpdateUiState.Downloading(
+                        release = release,
+                        progress = progress,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                        verifying = verifying,
+                    )
+                },
+            )
+            result.onSuccess { apkFile ->
+                launchInstaller(apkFile)
+            }.onFailure { err ->
+                updateUiState = InAppUpdateUiState.Available(
+                    release = release,
+                    errorMessage = err.message ?: "Download failed. Please retry.",
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (graph.store.rules.updateCheck) {
+            triggerInAppUpdateCheck(manual = false)
+        }
+    }
+
     // 0.4.6 (REPORTING-PROPOSAL 2.2): a card's "Report a problem" (IssueRoute) opens the GitHub form
     // at once, with the report in the link and the card filled in. The whole report is copied too, as
     // the preview's "Open GitHub" does, in case a sign-in on the way drops the link's fields. The app
@@ -261,7 +366,13 @@ fun AppRoot(graph: AppGraph, start: Dest, onExit: () -> Unit) {
         when (e) {
             is ManageEffect.Navigate -> go(e.key)
             is ManageEffect.Share -> share(e.text)
-            is ManageEffect.OpenUrl -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) }
+            is ManageEffect.OpenUrl -> {
+                if (InAppUpdater.isReleaseUrl(e.url)) {
+                    triggerInAppUpdateCheck(manual = true)
+                } else {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) }
+                }
+            }
             is ManageEffect.Copy -> copyText(context, e.text, label = "report")
             ManageEffect.HapticLight -> haptic(HapticFeedbackConstants.CLOCK_TICK)
             ManageEffect.HapticDouble -> haptic(HapticFeedbackConstants.LONG_PRESS)
@@ -398,9 +509,21 @@ fun AppRoot(graph: AppGraph, start: Dest, onExit: () -> Unit) {
                     val state by m.state.collectAsStateWithLifecycle()
                     LaunchedEffect(m) { m.effects.collect { onManageEffect(it) } }
                     SecureWindow(state.confirm == AppConfirm.RESET_KEY)
-                    AppSettingsScreen(state, m::dispatch, onBack = { go("back") },
-                        onOpenRelease = { graph.store.releasePage?.let { url -> scope.launch { onManageEffect(ManageEffect.OpenUrl(url)) } } },
-                        details = details, onDetails = { collectDetails(it) })
+                    AppSettingsScreen(
+                        state,
+                        onIntent = { intent ->
+                            if (intent is AppSettingsIntent.CheckUpdates && graph.store.rules.updateCheck) {
+                                triggerInAppUpdateCheck(manual = true)
+                            }
+                            m.dispatch(intent)
+                        },
+                        onBack = { go("back") },
+                        onOpenRelease = {
+                            graph.store.releasePage?.let { url -> scope.launch { onManageEffect(ManageEffect.OpenUrl(url)) } }
+                        },
+                        details = details,
+                        onDetails = { collectDetails(it) },
+                    )
                 }
             },
         )
@@ -431,6 +554,32 @@ fun AppRoot(graph: AppGraph, start: Dest, onExit: () -> Unit) {
             details = details, onDetails = { collectDetails(it) },
             // 0.4.8: "Enter the TV's address" on the step: the wait tries the typed address with the known-TV rules.
             onAddress = { text -> reach.tvIdOrNull()?.let { graph.access.tryAddress(it, text) } ?: false })
+
+        // v1.2.0: Native in-app APK updater popup overlay.
+        InAppUpdateDialog(
+            state = updateUiState,
+            onDownloadAndInstall = { release, downloaded -> startInAppDownloadOrInstall(release, downloaded) },
+            onLater = { updateUiState = InAppUpdateUiState.Hidden },
+            onSkipVersion = { version ->
+                InAppUpdater.skipVersion(context, version)
+                updateUiState = InAppUpdateUiState.Hidden
+            },
+            onCancelDownload = {
+                updateJob?.cancel()
+                val current = updateUiState as? InAppUpdateUiState.Downloading
+                updateUiState = if (current != null) {
+                    InAppUpdateUiState.Available(current.release)
+                } else {
+                    InAppUpdateUiState.Hidden
+                }
+            },
+            onRetryCheck = { triggerInAppUpdateCheck(manual = true) },
+            onDismiss = {
+                updateJob?.cancel()
+                updateUiState = InAppUpdateUiState.Hidden
+            },
+        )
+
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }
 }
@@ -456,4 +605,3 @@ object SnackText {
         SnackKind.RUN_BUSY_ANY -> tv.cleanyour.feature.manage.R.string.appsettings_delete_all_busy to mapOf("tv" to e.name)
     }
 }
-
