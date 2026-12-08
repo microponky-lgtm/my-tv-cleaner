@@ -2,6 +2,11 @@
 
 All notable changes to **My TV Cleaner** (`com.microponky.tvcleaner`) and bundled **FireGlass Home** (`com.microponky.firehome`).
 
+## [1.3.1] - 2026-12-08
+### Fixed
+- **Critical Fire OS 5 Boot Safety Fix (`BootReceiver.java`):** Removed early pre-boot `CONNECTIVITY_CHANGE` / `WIFI_STATE_CHANGE` triggers and boot-time overlay curtain that launched FireGlass before Fire OS `SystemServer` finished initializing (preventing the 2-minute boot stall / "Optimizing system storage" soft-reboot). Boot auto-start now runs strictly post-boot via `BOOT_COMPLETED` / `USER_PRESENT`.
+- **Locked 60fps Sliding Glass Morph (`MainActivity.java`):** Removed all `setTranslationZ()` calls (which triggered expensive Mali-450 software shadow projection on every glide frame), pinned `mFocusMorphFrame` to a GPU `LAYER_TYPE_HARDWARE` layer, and tuned glide timing to a crisp `170 ms` `DecelerateInterpolator(1.8f)` for buttery high-frame-rate sliding across the dock and grid.
+
 ## [1.3.0] - 2026-12-08
 ### Added & Polished
 - **True Sliding Liquid-Glass Focus Morphing Frame:** Added a floating Gathin-style liquid-glass focus frame that glides smoothly with spring physics and specular edge glow across the dock, All Apps grid, and header pills.

@@ -1710,7 +1710,7 @@ fun PowerToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     val lCode = h?.launcherCode
                     val lLabel = when {
-                        isFireOs5 && fireGlassInstalled == true -> "FireGlass Home v1.3.0 (Active ✓)"
+                        isFireOs5 && fireGlassInstalled == true -> "FireGlass Home v1.3.1 (Active ✓)"
                         isFireOs5 -> "Fire OS · Stock Home"
                         lCode == null -> "TV Launcher: checking..."
                         lCode >= PinnedLauncher.VERSION_CODE -> "TV Launcher: v${h.launcherName ?: "?"} (latest ✓)"

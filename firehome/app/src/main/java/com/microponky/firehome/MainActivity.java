@@ -70,7 +70,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
 
     private static final long CLOCK_REFRESH_MS = 15000L;
-    private static final long FOCUS_ANIM_MS = 220L;
+    private static final long FOCUS_ANIM_MS = 170L;
     private static final long TITLE_FADE_MS = 220L;
     private static final long OVERLAY_FADE_MS = 110L;
     private static final float TILE_FOCUS_SCALE = 1.06f;
@@ -127,7 +127,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
     private final DecelerateInterpolator mDecelerate = new DecelerateInterpolator();
     private final OvershootInterpolator mOvershoot = new OvershootInterpolator(0.9f);
-    private final OvershootInterpolator mGlideInterpolator = new OvershootInterpolator(0.75f);
+    private final DecelerateInterpolator mGlideInterpolator = new DecelerateInterpolator(1.8f);
 
     private final SimpleDateFormat mTimeFormat12 = new SimpleDateFormat("h:mm a", Locale.getDefault());
     private final SimpleDateFormat mTimeFormat24 = new SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -716,7 +716,7 @@ public final class MainActivity extends Activity {
         mFocusMorphFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         mFocusMorphFrame.setBackground(mFocusMorphTileBg);
         mFocusMorphFrame.setAlpha(0f);
-        mFocusMorphFrame.setTranslationZ(dp(10));
+        mFocusMorphFrame.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         mFocusMorphFrame.setLayoutParams(new FrameLayout.LayoutParams(
                 mFocusMorphW,
                 mFocusMorphH,
@@ -872,7 +872,6 @@ public final class MainActivity extends Activity {
             public void onFocusChange(View v, boolean hasFocus) {
                 animateScale(v, hasFocus ? PILL_FOCUS_SCALE : 1.0f);
                 v.setBackground(hasFocus ? pillBgFocused : pillBgUnfocused);
-                v.setTranslationZ(hasFocus ? dp(4) : 0f);
                 if (hasFocus) {
                     glideFocusFrameTo(v, true);
                 }
@@ -1410,7 +1409,6 @@ public final class MainActivity extends Activity {
                         .setInterpolator(mDecelerate)
                         .start();
 
-                v.setTranslationZ(hasFocus ? dp(8) : 0f);
                 if (hasFocus) {
                     glideFocusFrameTo(v, false);
                     updateFocusedHero(entry);

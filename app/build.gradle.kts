@@ -8,8 +8,8 @@ android {
     // Unique applicationId lets my-tv-cleaner install cleanly alongside upstream CleanYourTV.
     defaultConfig {
         applicationId = "com.microponky.tvcleaner"
-        versionCode = 45
-        versionName = "1.3.0"
+        versionCode = 46
+        versionName = "1.3.1"
     }
     buildFeatures {
         buildConfig = true
