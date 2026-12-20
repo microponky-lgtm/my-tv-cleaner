@@ -28,12 +28,12 @@ object TrustRoots {
 // build when the asset differs.
 object PinnedLauncher {
     const val ASSET_NAME = "cleanyourtv-launcher.apk"
-    const val UPSTREAM_COMMIT = "1c3254d68d3f0e530de8d31e0076d179cd578ab9"
+    const val UPSTREAM_COMMIT = "2dddc26058c59f5b308a4064d20b17be1346b105"
     const val PACKAGE = "com.gathin.tvhome"
     const val VERSION_CODE = 16L
     const val VERSION_NAME = "3.7"
     const val SIZE = 626673L
-    const val SHA256 = "8913f42278aca0bf3daf074223174fc1c2cb63ba1d8640d2bd2c69a6ee6d6b98"
+    const val SHA256 = "13fd3dc039cf76322899acfca2f6ae23053044c28295ae9e6ac803ed61835d88"
     // SHA-256 of the signing certificate (DER), "O=cleanyourtv, CN=Clean Your TV launcher", v2 and v3.
     const val SIGNER_SHA256 = "f56fa206b8c7842d5a9faa020c0318bd892ecf81cde5e5d77189b12725ef80f1"
 }
